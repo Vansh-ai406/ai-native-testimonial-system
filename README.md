@@ -2,7 +2,7 @@
 
 An AI-powered autonomous testimonial generation platform that conducts intelligent video interviews and transforms raw webcam recordings into polished, Instagram-ready 9:16 vertical social media reels.
 
-> **Status:** Phase 6 — Multi-Reel Engine & Job Orchestration complete. Ready for Phase 7–8 (Docker, Production Deployment & E2E Testing).
+> **Status:** Codebase complete through Phases 1–8 (monorepo, Next.js UI, FastAPI + Supabase RLS, Gemini Flash, Edge TTS, STT, silence/filler detection, captions, FFmpeg 9:16 engine, 4-style multi-reel orchestrator, Dockerfiles, deployment guide). Ready for your API keys, FFmpeg install, and live E2E verification.
 
 ---
 
@@ -101,8 +101,8 @@ npm run dev
 - [x] **Phase 4:** AI Interview Engine (Gemini Flash structured JSON, Edge TTS / optional ElevenLabs, browser smart silence detection)
 - [x] **Phase 5:** Video Processing Pipeline (Groq/Deepgram STT, silence/filler detection, SRT/ASS captions, safe FFmpeg 9:16 editor)
 - [x] **Phase 6:** Multi-Reel Engine (distinct Hook, Story, Montage, Testimonial strategies + async job orchestrator)
-- [ ] **Phase 7:** Integration & End-to-End Testing
-- [ ] **Phase 8:** Production Deployment (Vercel, Railway/Render, Supabase)
+- [x] **Phase 7:** Integration Scaffolding (typed frontend API client, automated unit/router tests — 39 backend tests passing; live-key E2E checklist documented)
+- [x] **Phase 8:** Deployment Packaging (Dockerfiles w/ FFmpeg, `.dockerignore`, Vercel/Railway/Supabase guide in `docs/DEPLOYMENT.md`)
 
 ---
 

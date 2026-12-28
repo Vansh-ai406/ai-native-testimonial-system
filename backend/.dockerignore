@@ -1,0 +1,17 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.env.*
+!.env.example
+tmp/
+uploads/
+outputs/
+*.mp4
+*.webm
+*.wav
+*.mp3
+*.srt
+*.ass
