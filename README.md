@@ -2,7 +2,7 @@
 
 An AI-powered autonomous testimonial generation platform that conducts intelligent video interviews and transforms raw webcam recordings into polished, Instagram-ready 9:16 vertical social media reels.
 
-> **Status:** Phase 1 — Project Foundation complete (local setup). Ready for GitHub connection and Phase 2 (Frontend UI).
+> **Status:** Phase 2 — Frontend UI complete. Ready for Phase 3 (Backend Foundation & Supabase Schema).
 
 ---
 
@@ -95,8 +95,8 @@ npm run dev
 
 ## Development Roadmap
 
-- [x] **Phase 1:** Project Foundation (monorepo, docs, backend & frontend base, local Git init)
-- [ ] **Phase 2:** Frontend UI (Landing, Dashboard, Business Context, Interview, Review, Processing, Reels)
+- [x] **Phase 1:** Project Foundation (monorepo, docs, backend & frontend base, GitHub connected)
+- [x] **Phase 2:** Frontend UI (Landing, Dashboard, Business Context, Interview with live MediaRecorder, Review, Processing, Reels, Settings)
 - [ ] **Phase 3:** Backend Foundation (FastAPI routers, Pydantic schemas, Supabase schema & RLS)
 - [ ] **Phase 4:** AI Interview Engine (Gemini, Edge TTS, browser recording, silence detection)
 - [ ] **Phase 5:** Video Processing Pipeline (Upload, STT, silence removal, captions, FFmpeg 9:16)
