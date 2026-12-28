@@ -115,7 +115,7 @@ class GeminiQuestionEngine:
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {
                 "temperature": 0.65,
-                "maxOutputTokens": 300,
+                "maxOutputTokens": 1024,
                 "responseMimeType": "application/json",
                 "responseSchema": _RESPONSE_SCHEMA,
             },

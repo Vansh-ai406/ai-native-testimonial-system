@@ -1,10 +1,14 @@
 """Tests for auth enforcement, config errors, rate limiting, and Phase 3 routers."""
 
+from unittest.mock import patch
+
 from fastapi.testclient import TestClient
 import pytest
 
+from core.config import Settings
 from core.exceptions import RateLimitExceededError
-from core.security import AuthenticatedUser, SlidingWindowRateLimiter, get_current_user
+from core.security import AuthenticatedUser, SlidingWindowRateLimiter, get_current_user, get_supabase_client
+from core.supabase_client import SupabaseClient
 from main import app
 
 client = TestClient(app)
@@ -17,14 +21,24 @@ def test_protected_endpoint_rejects_missing_bearer_token() -> None:
 
 
 def test_protected_endpoint_returns_503_when_supabase_unconfigured() -> None:
-    response = client.get(
-        "/api/v1/auth/me",
-        headers={"Authorization": "Bearer fake-token-for-config-check"},
+    app.dependency_overrides[get_supabase_client] = lambda: SupabaseClient(
+        settings=Settings(
+            supabase_url="",
+            supabase_anon_key="",
+            supabase_service_role_key="",
+        )
     )
-    assert response.status_code == 503
-    body = response.json()
-    assert body["error"]["code"] == "service_not_configured"
-    assert "SUPABASE_URL" in body["error"]["details"]["missing_env_vars"]
+    try:
+        response = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": "Bearer fake-token-for-config-check"},
+        )
+        assert response.status_code == 503
+        body = response.json()
+        assert body["error"]["code"] == "service_not_configured"
+        assert "SUPABASE_URL" in body["error"]["details"]["missing_env_vars"]
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_providers_endpoint_exposes_only_booleans() -> None:
@@ -42,7 +56,8 @@ def test_process_route_returns_503_when_ffmpeg_or_stt_missing() -> None:
         email="tester@example.com",
     )
     try:
-        r_process = client.post("/api/v1/process/00000000-0000-0000-0000-000000000003")
+        with patch("services.video_editor.shutil.which", return_value=None):
+            r_process = client.post("/api/v1/process/00000000-0000-0000-0000-000000000003")
         assert r_process.status_code == 503
         assert r_process.json()["error"]["code"] == "service_not_configured"
     finally:

@@ -31,7 +31,7 @@ Target production topology:
    APP_DEBUG=false
    CORS_ORIGINS=https://your-frontend.vercel.app
    GEMINI_API_KEY=...
-   GEMINI_MODEL=gemini-2.0-flash
+   GEMINI_MODEL=gemini-3.1-flash-lite
    STT_PROVIDER=groq
    GROQ_API_KEY=...
    TTS_PROVIDER=edge_tts

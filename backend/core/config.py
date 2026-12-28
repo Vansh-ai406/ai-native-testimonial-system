@@ -46,7 +46,7 @@ class Settings(BaseSettings):
 
     # External AI providers (Phases 4–5)
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-3.1-flash-lite"
     max_questions_per_interview: int = 6
 
     stt_provider: str = "groq"
