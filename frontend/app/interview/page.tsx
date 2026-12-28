@@ -21,6 +21,7 @@ import { AiAvatar } from "@/components/AiAvatar";
 import { AppShell } from "@/components/AppShell";
 import { DemoBanner } from "@/components/DemoBanner";
 import { useMediaRecorder } from "@/hooks/useMediaRecorder";
+import { useSilenceDetection } from "@/hooks/useSilenceDetection";
 import { DEMO_INTERVIEW_QUESTIONS } from "@/lib/demo-data";
 import {
   loadBusinessContext,
@@ -70,10 +71,34 @@ export default function InterviewPage() {
   const [context, setContext] = useState<BusinessContext>(DEFAULT_CONTEXT);
   const [questionIndex, setQuestionIndex] = useState(0);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [autoAdvance, setAutoAdvance] = useState(false);
   const [avatarMode, setAvatarMode] = useState<"idle" | "speaking" | "listening">("idle");
   const [formNotice, setFormNotice] = useState<string | null>(null);
 
   const recorder = useMediaRecorder();
+
+  const handleNextQuestionRef = () => {
+    setQuestionIndex((prev) => {
+      const nextIdx = Math.min(prev + 1, DEMO_INTERVIEW_QUESTIONS.length - 1);
+      if (nextIdx !== prev) {
+        const nextText = DEMO_INTERVIEW_QUESTIONS[nextIdx];
+        setAvatarMode("speaking");
+        if (voiceEnabled && typeof window !== "undefined" && "speechSynthesis" in window) {
+          window.speechSynthesis.cancel();
+          const utterance = new SpeechSynthesisUtterance(nextText);
+          utterance.onend = () => setAvatarMode("listening");
+          window.speechSynthesis.speak(utterance);
+        }
+      }
+      return nextIdx;
+    });
+  };
+
+  const silence = useSilenceDetection({
+    enabled: autoAdvance && recorder.state === "recording",
+    audioLevel: recorder.audioLevel,
+    onSilenceDetected: handleNextQuestionRef,
+  });
 
   useEffect(() => {
     const saved = loadBusinessContext();
@@ -407,15 +432,28 @@ export default function InterviewPage() {
                   {currentQuestion}
                 </p>
 
-                <div className="mt-4 flex items-center justify-between gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => speakPreview(currentQuestion)}
-                    disabled={!voiceEnabled}
-                    className="rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    Replay Audio
-                  </button>
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => speakPreview(currentQuestion)}
+                      disabled={!voiceEnabled}
+                      className="rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      Replay Audio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAutoAdvance((prev) => !prev)}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                        autoAdvance
+                          ? "border-violet-400/40 bg-violet-500/15 text-violet-200"
+                          : "border-white/15 text-slate-300 hover:bg-white/5"
+                      }`}
+                    >
+                      {autoAdvance ? "Smart Silence: On" : "Smart Silence: Off"}
+                    </button>
+                  </div>
                   <button
                     type="button"
                     onClick={handleNextQuestion}
@@ -426,6 +464,29 @@ export default function InterviewPage() {
                     <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
+
+                {autoAdvance && recorder.state === "recording" && (
+                  <div className="mt-3 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2">
+                    <div className="flex items-center justify-between text-[11px] text-slate-300">
+                      <span>
+                        {silence.isSpeaking
+                          ? "Speech detected..."
+                          : silence.silenceProgress > 0
+                            ? "Silence detected — advancing soon"
+                            : "Waiting for answer"}
+                      </span>
+                      <span className="font-mono text-violet-300">
+                        {Math.round(silence.silenceProgress * 100)}%
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className="h-full rounded-full bg-violet-400 transition-all duration-100"
+                        style={{ width: `${Math.round(silence.silenceProgress * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -36,29 +36,12 @@ def test_providers_endpoint_exposes_only_booleans() -> None:
     assert isinstance(payload["stt_configured"], bool)
 
 
-def test_phase4_and_phase5_routes_return_explicit_501() -> None:
+def test_phase5_process_route_returns_explicit_501() -> None:
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
         user_id="00000000-0000-0000-0000-000000000001",
         email="tester@example.com",
     )
     try:
-        r_start = client.post(
-            "/api/v1/interviews/start",
-            json={
-                "business_profile_id": "00000000-0000-0000-0000-000000000002",
-                "max_questions": 5,
-            },
-        )
-        assert r_start.status_code == 501
-        assert r_start.json()["error"]["details"]["scheduled_phase"] == "Phase 4"
-
-        r_next = client.post(
-            "/api/v1/interviews/00000000-0000-0000-0000-000000000003/next",
-            json={"answer_transcript": "It saved our team five hours every week."},
-        )
-        assert r_next.status_code == 501
-        assert r_next.json()["error"]["details"]["scheduled_phase"] == "Phase 4"
-
         r_process = client.post("/api/v1/process/00000000-0000-0000-0000-000000000003")
         assert r_process.status_code == 501
         assert r_process.json()["error"]["details"]["scheduled_phase"] == "Phase 5"

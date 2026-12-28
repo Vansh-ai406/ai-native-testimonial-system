@@ -2,9 +2,9 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 
-from core.exceptions import NotImplementedPhaseError, ResourceNotFoundError
+from core.exceptions import ResourceNotFoundError
 from core.security import (
     AuthenticatedUser,
     enforce_ai_rate_limit,
@@ -18,8 +18,20 @@ from schemas.interview import (
     NextQuestionRequest,
     TTSRequest,
 )
+from services.question_engine import ConversationTurn, GeminiQuestionEngine
+from services.tts import TTSProvider, get_tts_provider
 
 router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
+
+
+def get_question_engine() -> GeminiQuestionEngine:
+    """Dependency provider for GeminiQuestionEngine (overridable in tests)."""
+    return GeminiQuestionEngine()
+
+
+def get_tts_service() -> TTSProvider:
+    """Dependency provider for TTSProvider (overridable in tests)."""
+    return get_tts_provider()
 
 
 @router.post("/business-profiles", status_code=201)
@@ -29,14 +41,13 @@ async def create_business_profile(
     supabase: SupabaseClient = Depends(get_supabase_client),
 ) -> dict[str, object]:
     """Create a validated business profile owned by the current user."""
-    row = await supabase.insert(
+    return await supabase.insert(
         "business_profiles",
         {
             "user_id": current_user.id,
             **payload.model_dump(),
         },
     )
-    return row
 
 
 @router.get("/business-profiles")
@@ -94,39 +105,200 @@ async def list_interview_sessions(
     )
 
 
-@router.post("/start", dependencies=[Depends(enforce_ai_rate_limit)])
+@router.post("/start", dependencies=[Depends(enforce_ai_rate_limit)], status_code=201)
 async def start_ai_interview(
-    _payload: InterviewSessionCreate,
-    _current_user: AuthenticatedUser = Depends(get_current_user),
+    payload: InterviewSessionCreate,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    supabase: SupabaseClient = Depends(get_supabase_client),
+    engine: GeminiQuestionEngine = Depends(get_question_engine),
 ) -> dict[str, object]:
-    """Generate the opening question via Gemini Flash (scheduled for Phase 4)."""
-    raise NotImplementedPhaseError(
-        "Dynamic Gemini opening question generation will be implemented in Phase 4.",
-        phase="Phase 4",
+    """Create an interview session and generate the opening Gemini question."""
+    # Check Gemini configuration upfront so callers receive a clear 503 if missing.
+    engine.ensure_configured()
+
+    profiles = await supabase.select(
+        "business_profiles",
+        filters={
+            "id": f"eq.{payload.business_profile_id}",
+            "user_id": f"eq.{current_user.id}",
+        },
+        limit=1,
     )
+    if not profiles:
+        raise ResourceNotFoundError("Business profile not found for this user.")
+
+    profile = profiles[0]
+    generated = await engine.generate_opening_question(profile)
+
+    session = await supabase.insert(
+        "interview_sessions",
+        {
+            "user_id": current_user.id,
+            "business_profile_id": str(payload.business_profile_id),
+            "status": "in_progress",
+            "current_question_index": 1,
+            "max_questions": payload.max_questions,
+        },
+    )
+
+    question_row = await supabase.insert(
+        "interview_questions",
+        {
+            "user_id": current_user.id,
+            "session_id": session["id"],
+            "sequence_number": 1,
+            "question_text": generated.question,
+            "rationale": generated.rationale,
+        },
+    )
+
+    return {
+        "session": session,
+        "question": question_row,
+        "stage": generated.stage,
+        "should_end": False,
+    }
 
 
 @router.post("/{session_id}/next", dependencies=[Depends(enforce_ai_rate_limit)])
 async def next_ai_question(
     session_id: UUID,
-    _payload: NextQuestionRequest,
-    _current_user: AuthenticatedUser = Depends(get_current_user),
+    payload: NextQuestionRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    supabase: SupabaseClient = Depends(get_supabase_client),
+    engine: GeminiQuestionEngine = Depends(get_question_engine),
 ) -> dict[str, object]:
-    """Generate the next context-aware follow-up question (scheduled for Phase 4)."""
-    _ = session_id
-    raise NotImplementedPhaseError(
-        "Dynamic Gemini follow-up questioning will be implemented in Phase 4.",
-        phase="Phase 4",
+    """Persist the user's answer and generate the next context-aware question."""
+    engine.ensure_configured()
+
+    sessions = await supabase.select(
+        "interview_sessions",
+        filters={
+            "id": f"eq.{session_id}",
+            "user_id": f"eq.{current_user.id}",
+        },
+        limit=1,
     )
+    if not sessions:
+        raise ResourceNotFoundError("Interview session not found for this user.")
+    session = sessions[0]
+
+    profiles = await supabase.select(
+        "business_profiles",
+        filters={
+            "id": f"eq.{session['business_profile_id']}",
+            "user_id": f"eq.{current_user.id}",
+        },
+        limit=1,
+    )
+    if not profiles:
+        raise ResourceNotFoundError("Associated business profile not found.")
+    profile = profiles[0]
+
+    questions = await supabase.select(
+        "interview_questions",
+        filters={
+            "session_id": f"eq.{session_id}",
+            "user_id": f"eq.{current_user.id}",
+        },
+        order="sequence_number.asc",
+    )
+    responses = await supabase.select(
+        "interview_responses",
+        filters={
+            "session_id": f"eq.{session_id}",
+            "user_id": f"eq.{current_user.id}",
+        },
+        order="created_at.asc",
+    )
+
+    if questions:
+        latest_question = questions[-1]
+        await supabase.insert(
+            "interview_responses",
+            {
+                "user_id": current_user.id,
+                "session_id": str(session_id),
+                "question_id": latest_question["id"],
+                "transcript_text": payload.answer_transcript,
+            },
+        )
+
+    response_by_q = {r["question_id"]: r["transcript_text"] for r in responses}
+    history = [
+        ConversationTurn(
+            question=q["question_text"],
+            answer=response_by_q.get(q["id"], ""),
+        )
+        for q in questions
+        if q["id"] in response_by_q
+    ]
+
+    current_index = int(session.get("current_question_index", len(questions)))
+    max_questions = int(session.get("max_questions", 6))
+
+    generated = await engine.generate_next_question(
+        business_context=profile,
+        history=history,
+        latest_answer=payload.answer_transcript,
+        current_index=current_index,
+        max_questions=max_questions,
+    )
+
+    if generated.should_end:
+        await supabase.update(
+            "interview_sessions",
+            filters={"id": f"eq.{session_id}", "user_id": f"eq.{current_user.id}"},
+            payload={"status": "recorded"},
+        )
+        return {
+            "question": None,
+            "closing_message": generated.question,
+            "rationale": generated.rationale,
+            "stage": generated.stage,
+            "should_end": True,
+        }
+
+    next_seq = current_index + 1
+    next_row = await supabase.insert(
+        "interview_questions",
+        {
+            "user_id": current_user.id,
+            "session_id": str(session_id),
+            "sequence_number": next_seq,
+            "question_text": generated.question,
+            "rationale": generated.rationale,
+        },
+    )
+    await supabase.update(
+        "interview_sessions",
+        filters={"id": f"eq.{session_id}", "user_id": f"eq.{current_user.id}"},
+        payload={"current_question_index": next_seq},
+    )
+
+    return {
+        "question": next_row,
+        "stage": generated.stage,
+        "should_end": False,
+    }
 
 
 @router.post("/tts", dependencies=[Depends(enforce_ai_rate_limit)])
 async def synthesize_question_speech(
-    _payload: TTSRequest,
+    payload: TTSRequest,
     _current_user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, object]:
-    """Synthesize AI interviewer speech via Edge TTS (scheduled for Phase 4)."""
-    raise NotImplementedPhaseError(
-        "Interviewer speech synthesis (Edge TTS) will be implemented in Phase 4.",
-        phase="Phase 4",
+    tts: TTSProvider = Depends(get_tts_service),
+) -> Response:
+    """Synthesize AI interviewer speech and return MP3 audio bytes."""
+    audio_bytes, media_type, voice_used = await tts.synthesize(
+        text=payload.text,
+        voice=payload.voice,
+    )
+    return Response(
+        content=audio_bytes,
+        media_type=media_type,
+        headers={
+            "X-TTS-Voice": voice_used,
+            "Cache-Control": "no-store",
+        },
     )

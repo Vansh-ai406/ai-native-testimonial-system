@@ -128,6 +128,31 @@ class SupabaseClient:
         rows = response.json()
         return rows[0] if isinstance(rows, list) and rows else rows
 
+    async def update(
+        self,
+        table: str,
+        *,
+        filters: dict[str, str],
+        payload: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Update matching rows in a Supabase table using PostgREST."""
+        self.ensure_configured()
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.patch(
+                f"{self._base_url}/rest/v1/{table}",
+                params=filters,
+                json=payload,
+                headers=self._service_headers({"Prefer": "return=representation"}),
+            )
+        if response.status_code >= 400:
+            raise AppError(
+                message=f"Database update failed for table '{table}'.",
+                status_code=502,
+                error_code="database_error",
+            )
+        rows = response.json()
+        return rows[0] if isinstance(rows, list) and rows else None
+
     async def upload_private_object(
         self,
         bucket: str,
