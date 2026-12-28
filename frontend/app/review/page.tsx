@@ -23,11 +23,12 @@ import {
   clearRecordingMeta,
   loadActiveIds,
   loadBusinessContext,
+  loadInterviewTranscript,
   loadRecordingMeta,
   saveActiveIds,
   type RecordingMeta,
 } from "@/lib/session-store";
-import type { BusinessContext } from "@/types";
+import type { BusinessContext, TranscriptEntry } from "@/types";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -41,6 +42,7 @@ export default function ReviewPage() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [context, setContext] = useState<BusinessContext | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -48,6 +50,7 @@ export default function ReviewPage() {
     setRecording(loadRecordingMeta());
     setContext(loadBusinessContext());
     setSessionId(loadActiveIds().sessionId);
+    setTranscript(loadInterviewTranscript());
     const buf = getRecordedBlob();
     if (buf) setPreviewUrl(buf.objectUrl);
   }, []);
@@ -199,28 +202,52 @@ export default function ReviewPage() {
 
         <section className="glass-panel flex flex-col rounded-2xl p-5 lg:col-span-5">
           <div className="flex items-center justify-between border-b border-white/10 pb-3">
-            <h2 className="text-base font-semibold text-white">What Happens Next</h2>
+            <h2 className="text-base font-semibold text-white">
+              {transcript.length > 0 ? "Interview Transcript" : "What Happens Next"}
+            </h2>
             <span className="inline-flex items-center gap-1 rounded-full border border-violet-400/30 bg-violet-500/10 px-2.5 py-0.5 text-[11px] font-medium text-violet-200">
               <Sparkles className="h-3 w-3" aria-hidden="true" />
-              Automated Pipeline
+              {transcript.length > 0 ? "Recorded Q&A" : "Automated Pipeline"}
             </span>
           </div>
-          <p className="mt-3 text-xs leading-relaxed text-slate-300">
-            Once uploaded, our backend automatically runs FFmpeg audio extraction, Groq
-            Whisper word-level transcription, silence trimming, highlight selection, ASS
-            caption generation, and renders 4 distinct 9:16 MP4 reels into private storage.
-          </p>
-          <div className="mt-4 space-y-2.5">
-            {DEMO_TRANSCRIPT.slice(0, 2).map((entry) => (
-              <div key={entry.id} className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-blue-300">{entry.speaker} (sample)</span>
-                  <span className="font-mono text-slate-400">{entry.timestamp}</span>
+          {transcript.length > 0 ? (
+            <div className="mt-4 max-h-96 space-y-2.5 overflow-y-auto pr-1">
+              {transcript.map((entry) => (
+                <div key={entry.id} className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span
+                      className={`font-semibold ${
+                        entry.speaker === "AI Interviewer" ? "text-blue-300" : "text-emerald-300"
+                      }`}
+                    >
+                      {entry.speaker === "AI Interviewer" ? "Maya · AI Host" : "You"}
+                    </span>
+                    <span className="font-mono text-slate-400">{entry.timestamp}</span>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-200">{entry.text}</p>
                 </div>
-                <p className="mt-1 text-xs leading-relaxed text-slate-300">{entry.text}</p>
+              ))}
+            </div>
+          ) : (
+            <>
+              <p className="mt-3 text-xs leading-relaxed text-slate-300">
+                Once uploaded, our backend automatically runs FFmpeg audio extraction, Groq
+                Whisper word-level transcription, silence trimming, highlight selection, ASS
+                caption generation, and renders 4 distinct 9:16 MP4 reels into private storage.
+              </p>
+              <div className="mt-4 space-y-2.5">
+                {DEMO_TRANSCRIPT.slice(0, 2).map((entry) => (
+                  <div key={entry.id} className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-blue-300">{entry.speaker} (sample)</span>
+                      <span className="font-mono text-slate-400">{entry.timestamp}</span>
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-300">{entry.text}</p>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </>
+          )}
         </section>
       </div>
     </AppShell>

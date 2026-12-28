@@ -19,18 +19,20 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AiAvatar } from "@/components/AiAvatar";
 import { AppShell } from "@/components/AppShell";
 import { DemoBanner } from "@/components/DemoBanner";
 import { useAuth } from "@/hooks/useAuth";
 import { useMediaRecorder } from "@/hooks/useMediaRecorder";
 import { useSilenceDetection } from "@/hooks/useSilenceDetection";
+import { useSpeechToText } from "@/hooks/useSpeechToText";
 import {
   createBusinessProfile,
   startInterview,
   submitAnswerAndGetNext,
   synthesizeSpeech,
+  transcribeAnswerClip,
 } from "@/lib/api";
 import { DEMO_INTERVIEW_QUESTIONS } from "@/lib/demo-data";
 import { setRecordedBlob } from "@/lib/recording-buffer";
@@ -38,9 +40,10 @@ import {
   loadBusinessContext,
   saveActiveIds,
   saveBusinessContext,
+  saveInterviewTranscript,
   saveRecordingMeta,
 } from "@/lib/session-store";
-import type { BusinessContext } from "@/types";
+import type { BusinessContext, TranscriptEntry } from "@/types";
 
 const DEFAULT_CONTEXT: BusinessContext = {
   businessName: "",
@@ -81,38 +84,37 @@ function formatTimer(seconds: number): string {
 export default function InterviewPage() {
   const router = useRouter();
   const auth = useAuth();
-  const audioElRef = useRef<HTMLAudioElement | null>(null);
-  const ttsUrlRef = useRef<string | null>(null);
+  const transcriptRef = useRef<TranscriptEntry[]>([]);
+  const submittingTurnRef = useRef(false);
 
   const [step, setStep] = useState<"context" | "studio">("context");
   const [context, setContext] = useState<BusinessContext>(DEFAULT_CONTEXT);
   const [liveSessionId, setLiveSessionId] = useState<string | null>(null);
   const [currentQuestion, setCurrentQuestion] = useState<string>(DEMO_INTERVIEW_QUESTIONS[0]);
   const [questionNumber, setQuestionNumber] = useState(1);
-  const [answerDraft, setAnswerDraft] = useState("");
   const [interviewEnded, setInterviewEnded] = useState(false);
 
   const [startingLive, setStartingLive] = useState(false);
-  const [loadingNext, setLoadingNext] = useState(false);
+  const [processingTurn, setProcessingTurn] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string>("");
   const [voiceEnabled, setVoiceEnabled] = useState(true);
-  const [autoAdvance, setAutoAdvance] = useState(false);
-  const [avatarMode, setAvatarMode] = useState<"idle" | "speaking" | "listening">("idle");
+  const [autoAdvance, setAutoAdvance] = useState(true);
+  const [avatarMode, setAvatarMode] = useState<"idle" | "speaking" | "listening" | "thinking">("idle");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const recorder = useMediaRecorder();
+  const stt = useSpeechToText(context.language);
   const isLiveMode = Boolean(auth.accessToken && liveSessionId);
 
   useEffect(() => {
     const saved = loadBusinessContext();
     if (saved) setContext(saved);
-    return () => {
-      if (ttsUrlRef.current) URL.revokeObjectURL(ttsUrlRef.current);
-    };
   }, []);
 
-  // When a clip finishes stopping, stash the real Blob for upload on /review.
+  // When recording stops, save the mixed video (AI voice + user voice + camera!) + real transcript.
   useEffect(() => {
     if (recorder.state === "stopped" && recorder.recordedClip) {
+      stt.stop();
       const objectUrl = setRecordedBlob(
         recorder.recordedClip.blob,
         recorder.recordedClip.mimeType
@@ -124,47 +126,85 @@ export default function InterviewPage() {
         recordedAt: new Date().toISOString(),
         objectUrl,
       });
+      saveInterviewTranscript(transcriptRef.current);
       if (liveSessionId) {
         saveActiveIds({ sessionId: liveSessionId });
       }
       router.push("/review");
     }
-  }, [liveSessionId, recorder.recordedClip, recorder.state, router]);
+  }, [liveSessionId, recorder.recordedClip, recorder.state, router, stt]);
 
-  const playQuestionVoice = async (text: string) => {
-    if (!voiceEnabled) return;
-    setAvatarMode("speaking");
-
-    if (auth.accessToken) {
-      try {
-        const mp3Blob = await synthesizeSpeech(auth.accessToken, text);
-        if (ttsUrlRef.current) URL.revokeObjectURL(ttsUrlRef.current);
-        const url = URL.createObjectURL(mp3Blob);
-        ttsUrlRef.current = url;
-        const audio = audioElRef.current ?? new Audio();
-        audioElRef.current = audio;
-        audio.src = url;
-        audio.onended = () =>
-          setAvatarMode(recorder.state === "recording" ? "listening" : "idle");
-        await audio.play();
-        return;
-      } catch (err) {
-        setErrorMsg(
-          err instanceof Error
-            ? `Edge TTS playback failed: ${err.message}`
-            : "Edge TTS playback failed."
-        );
-      }
-    }
-
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.onend = () =>
-        setAvatarMode(recorder.state === "recording" ? "listening" : "idle");
-      window.speechSynthesis.speak(utterance);
-    }
+  const appendTranscript = (speaker: TranscriptEntry["speaker"], text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const entry: TranscriptEntry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      speaker,
+      timestamp: formatTimer(recorder.elapsedSec),
+      text: clean,
+    };
+    transcriptRef.current = [...transcriptRef.current, entry];
+    saveInterviewTranscript(transcriptRef.current);
   };
+
+  /**
+   * Speaks the AI question via Edge TTS, ROUTING the audio through Web Audio
+   * so it plays in speakers AND is recorded directly inside the interview video!
+   * Pauses live SpeechRecognition while Maya speaks so her voice isn't transcribed as the user's answer.
+   */
+  const speakQuestionAndListen = useCallback(
+    async (text: string, autoStartMicAfter = false) => {
+      if (!voiceEnabled) {
+        if (autoStartMicAfter) {
+          setAvatarMode("listening");
+          stt.reset();
+          stt.start();
+          recorder.startAnswerCapture();
+        }
+        return;
+      }
+
+      stt.stop();
+      setAvatarMode("speaking");
+      setStatusMessage("Maya is asking a question…");
+
+      const afterSpeech = () => {
+        setStatusMessage("");
+        if (autoStartMicAfter || recorder.state === "recording") {
+          setAvatarMode("listening");
+          stt.reset();
+          stt.start();
+          recorder.startAnswerCapture();
+        } else {
+          setAvatarMode("idle");
+        }
+      };
+
+      if (auth.accessToken) {
+        try {
+          const mp3Blob = await synthesizeSpeech(auth.accessToken, text);
+          await recorder.playAiAudioBlob(mp3Blob, afterSpeech);
+          return;
+        } catch (err) {
+          setErrorMsg(
+            err instanceof Error
+              ? `Edge TTS playback failed: ${err.message}`
+              : "Edge TTS playback failed."
+          );
+        }
+      }
+
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.onend = afterSpeech;
+        window.speechSynthesis.speak(utterance);
+      } else {
+        afterSpeech();
+      }
+    },
+    [auth.accessToken, recorder, stt, voiceEnabled]
+  );
 
   const handleContextSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -174,6 +214,8 @@ export default function InterviewPage() {
     }
     setErrorMsg(null);
     saveBusinessContext(context);
+    transcriptRef.current = [];
+    saveInterviewTranscript([]);
 
     if (auth.accessToken) {
       setStartingLive(true);
@@ -191,8 +233,9 @@ export default function InterviewPage() {
         setCurrentQuestion(questionObj.question_text);
         setQuestionNumber(1);
         setInterviewEnded(false);
+        appendTranscript("AI Interviewer", questionObj.question_text);
         setStep("studio");
-        void playQuestionVoice(questionObj.question_text);
+        setAvatarMode("idle");
       } catch (err) {
         setErrorMsg(
           err instanceof Error ? err.message : "Failed to start live Gemini interview."
@@ -203,72 +246,139 @@ export default function InterviewPage() {
       return;
     }
 
-    // Signed-out preview mode (clearly labeled in UI)
     setLiveSessionId(null);
     setCurrentQuestion(DEMO_INTERVIEW_QUESTIONS[0]);
     setQuestionNumber(1);
+    appendTranscript("AI Interviewer", DEMO_INTERVIEW_QUESTIONS[0]);
     setStep("studio");
   };
 
-  const handleNextQuestion = async () => {
+  /**
+   * Hands-free turn completion:
+   * 1. Stops live browser SpeechRecognition & per-answer mic clip.
+   * 2. Uses live speech text immediately, OR falls back to backend Groq Whisper STT!
+   * 3. Sends the spoken answer automatically to Gemini 3.1 Flash Lite.
+   * 4. Records the next question & speaks it right into the mixed video recording!
+   */
+  const handleSubmitSpokenAnswer = useCallback(async () => {
+    if (submittingTurnRef.current || interviewEnded) return;
+    submittingTurnRef.current = true;
     setErrorMsg(null);
+    setProcessingTurn(true);
+    setAvatarMode("thinking");
 
-    if (isLiveMode && auth.accessToken && liveSessionId) {
-      if (!answerDraft.trim()) {
-        setErrorMsg("Type a brief summary of your answer so Gemini can ask a tailored follow-up.");
-        return;
+    try {
+      const browserText = stt.combinedTranscript;
+      stt.stop();
+      const answerBlob = await recorder.stopAnswerCapture();
+
+      let spokenText = browserText;
+
+      // Automatic Groq Whisper fallback if browser STT returned empty/short text
+      if (isLiveMode && auth.accessToken && spokenText.length < 4 && answerBlob) {
+        setStatusMessage("Transcribing your answer with Groq Whisper…");
+        try {
+          const tx = await transcribeAnswerClip(auth.accessToken, answerBlob, context.language);
+          spokenText = tx.text.trim();
+        } catch (err) {
+          setErrorMsg(
+            err instanceof Error
+              ? `Auto-transcription failed: ${err.message}`
+              : "Auto-transcription failed."
+          );
+        }
       }
-      setLoadingNext(true);
-      try {
+
+      if (isLiveMode && auth.accessToken && liveSessionId) {
+        if (!spokenText) {
+          setErrorMsg("No speech was detected yet. Speak your answer clearly, then try again.");
+          setAvatarMode("listening");
+          stt.reset();
+          stt.start();
+          recorder.startAnswerCapture();
+          return;
+        }
+
+        appendTranscript("Customer", spokenText);
+        setStatusMessage("Maya is preparing the next question…");
+
         const nextRes = await submitAnswerAndGetNext(
           auth.accessToken,
           liveSessionId,
-          answerDraft.trim()
+          spokenText
         );
-        setAnswerDraft("");
+        stt.reset();
+
         if (nextRes.should_end) {
           const closing = String(
-            nextRes.closing_message ?? "Thank you for sharing your story!"
+            nextRes.closing_message ?? "Thank you so much for sharing your story!"
           );
           setCurrentQuestion(closing);
           setInterviewEnded(true);
-          void playQuestionVoice(closing);
+          appendTranscript("AI Interviewer", closing);
+          await speakQuestionAndListen(closing, false);
         } else {
           const qObj = nextRes.question as { question_text: string; sequence_number?: number };
           setCurrentQuestion(qObj.question_text);
           setQuestionNumber((prev) => qObj.sequence_number ?? prev + 1);
-          void playQuestionVoice(qObj.question_text);
+          appendTranscript("AI Interviewer", qObj.question_text);
+          await speakQuestionAndListen(qObj.question_text, true);
         }
-      } catch (err) {
-        setErrorMsg(
-          err instanceof Error ? err.message : "Failed to generate next question."
-        );
-      } finally {
-        setLoadingNext(false);
+        return;
       }
-      return;
+
+      // Signed-out preview flow
+      if (spokenText) appendTranscript("Customer", spokenText);
+      const nextIdx = Math.min(questionNumber, DEMO_INTERVIEW_QUESTIONS.length - 1);
+      const nextText = DEMO_INTERVIEW_QUESTIONS[nextIdx];
+      setQuestionNumber(nextIdx + 1);
+      setCurrentQuestion(nextText);
+      appendTranscript("AI Interviewer", nextText);
+      stt.reset();
+      await speakQuestionAndListen(nextText, true);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to advance to the next question."
+      );
+      setAvatarMode("listening");
+    } finally {
+      setProcessingTurn(false);
+      setStatusMessage("");
+      submittingTurnRef.current = false;
     }
+  }, [
+    auth.accessToken,
+    context.language,
+    interviewEnded,
+    isLiveMode,
+    liveSessionId,
+    questionNumber,
+    recorder,
+    speakQuestionAndListen,
+    stt,
+  ]);
 
-    // Signed-out preview deck
-    const nextIdx = Math.min(questionNumber, DEMO_INTERVIEW_QUESTIONS.length - 1);
-    const nextText = DEMO_INTERVIEW_QUESTIONS[nextIdx];
-    setQuestionNumber(nextIdx + 1);
-    setCurrentQuestion(nextText);
-    void playQuestionVoice(nextText);
-  };
-
+  // Smart silence auto-advances hands-free while Maya is listening!
   const silence = useSilenceDetection({
-    enabled: autoAdvance && recorder.state === "recording" && !isLiveMode,
+    enabled:
+      autoAdvance &&
+      recorder.state === "recording" &&
+      avatarMode === "listening" &&
+      !processingTurn &&
+      !interviewEnded,
     audioLevel: recorder.audioLevel,
+    silenceDurationMs: 2600,
+    minSpeechMs: 1100,
     onSilenceDetected: () => {
-      void handleNextQuestion();
+      void handleSubmitSpokenAnswer();
     },
   });
 
   const handleStartRecording = () => {
+    setErrorMsg(null);
     recorder.startRecording();
-    setAvatarMode("listening");
-    void playQuestionVoice(currentQuestion);
+    // Maya immediately speaks Question 1 INSIDE the recording, then turns on live STT!
+    void speakQuestionAndListen(currentQuestion, true);
   };
 
   const progressPct = Math.round((Math.min(questionNumber, MAX_QUESTIONS) / MAX_QUESTIONS) * 100);
@@ -278,8 +388,8 @@ export default function InterviewPage() {
       title={step === "context" ? "Business Context" : "AI Interview Studio"}
       subtitle={
         step === "context"
-          ? "Configure context so Gemini asks tailored, conversational follow-up questions."
-          : `${isLiveMode ? "LIVE Gemini + Edge TTS" : "Preview Mode"} · ${context.businessName || "Project"}`
+          ? "Configure context so Maya asks warm, tailored follow-up questions."
+          : `${isLiveMode ? "LIVE Gemini + Edge TTS + Auto STT" : "Preview Mode"} · ${context.businessName || "Project"}`
       }
       actions={
         step === "studio" ? (
@@ -297,8 +407,8 @@ export default function InterviewPage() {
       {!auth.loading && !auth.user && (
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
           <span>
-            Sign in to activate live <strong>Gemini 3.1 Flash Lite</strong> questions,{" "}
-            <strong>Edge TTS</strong> audio, and real video uploads.
+            Sign in to activate live <strong>Gemini</strong> questions, <strong>Edge TTS</strong>,
+            and automatic <strong>Groq Whisper</strong> transcription.
           </span>
           <Link
             href="/login"
@@ -327,7 +437,7 @@ export default function InterviewPage() {
                 type="text"
                 required
                 minLength={2}
-                placeholder="e.g. Northstar Analytics"
+                placeholder="e.g. Myntra"
                 aria-describedby="businessName-hint"
                 value={context.businessName}
                 onChange={(e) => setContext({ ...context, businessName: e.target.value })}
@@ -349,7 +459,6 @@ export default function InterviewPage() {
               <select
                 id="category"
                 required
-                aria-describedby="category-hint"
                 value={context.category}
                 onChange={(e) => setContext({ ...context, category: e.target.value })}
                 className="field-control"
@@ -376,7 +485,6 @@ export default function InterviewPage() {
               minLength={20}
               rows={4}
               placeholder="Briefly describe your product, core value proposition, and typical customer outcome..."
-              aria-describedby="description-hint"
               value={context.description}
               onChange={(e) => setContext({ ...context, description: e.target.value })}
               className="field-control resize-y"
@@ -391,19 +499,15 @@ export default function InterviewPage() {
             <label htmlFor="targetAudience" className="block text-sm font-medium text-white">
               Target audience <span className="text-red-400">*</span>
             </label>
-            <span id="audience-hint" className="mt-1 mb-2 block text-xs text-slate-400">
-              Who will watch the finished testimonial reels?
-            </span>
             <input
               id="targetAudience"
               type="text"
               required
               minLength={3}
-              placeholder="e.g. SaaS founders, marketing leads"
-              aria-describedby="audience-hint"
+              placeholder="e.g. Fashion shoppers, SaaS founders"
               value={context.targetAudience}
               onChange={(e) => setContext({ ...context, targetAudience: e.target.value })}
-              className="field-control"
+              className="field-control mt-2"
             />
             <p className="field-error">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -460,8 +564,8 @@ export default function InterviewPage() {
           <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-5">
             <p className="text-xs text-slate-400">
               {auth.user
-                ? "Saves to Supabase & launches a live Gemini interview."
-                : "Runs in local preview mode until signed in."}
+                ? "Fully hands-free: Maya speaks, listens, transcribes your speech, and records both voices."
+                : "Sign in for live Gemini & Groq Whisper."}
             </p>
             <button
               type="submit"
@@ -471,7 +575,7 @@ export default function InterviewPage() {
               {startingLive ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  Starting Gemini Interview...
+                  Starting Maya…
                 </>
               ) : (
                 <>
@@ -488,20 +592,29 @@ export default function InterviewPage() {
             <div className="flex items-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-100">
               <Sparkles className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
               <span>
-                <strong>Live AI Session Active:</strong> Questions come from Gemini 3.1 Flash Lite
-                and voice comes from Edge TTS.
+                <strong>Hands-Free Live Call:</strong> Maya&apos;s voice & your camera/mic are{" "}
+                <strong>both recorded together</strong>. Your speech is transcribed automatically — no typing required.
               </span>
             </div>
           ) : (
             <DemoBanner
               title="Preview Questions"
-              message="Webcam recording is real locally. Sign in to activate live Gemini questions, Edge TTS, and FFmpeg rendering."
+              message="Camera & mixed-audio recording are real locally. Sign in to activate live Gemini questions and automatic Groq Whisper transcription."
             />
           )}
 
+          {/* Virtual Camera Warning (catches DroidCam black screen immediately!) */}
+          {recorder.virtualCamWarning && (
+            <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-3 text-xs text-amber-100">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+              <span>{recorder.virtualCamWarning}</span>
+            </div>
+          )}
+
           <div className="grid gap-5 lg:grid-cols-12">
-            <div className="flex flex-col gap-5 lg:col-span-5">
-              <AiAvatar mode={avatarMode} />
+            {/* Left: Friendly Realistic AI Host ("Maya") + Question + Live Speech Transcript */}
+            <div className="flex flex-col gap-4 lg:col-span-5">
+              <AiAvatar mode={avatarMode} audioLevel={recorder.aiAudioLevel} label="Maya · AI Host" />
 
               <div className="glass-panel rounded-2xl p-5">
                 <div className="flex items-center justify-between text-xs">
@@ -524,30 +637,46 @@ export default function InterviewPage() {
                   </button>
                 </div>
 
-                <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/10">
+                <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/10">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-blue-500 to-violet-500 transition-all duration-300"
                     style={{ width: `${progressPct}%` }}
                   />
                 </div>
 
-                <p className="mt-4 text-base font-medium leading-relaxed text-white">
+                <p className="mt-4 text-[15px] font-medium leading-relaxed text-white">
                   {currentQuestion}
                 </p>
 
-                {isLiveMode && !interviewEnded && (
-                  <div className="mt-4">
-                    <label htmlFor="answerDraft" className="block text-[11px] font-medium text-slate-300">
-                      Quick note of what you answered (guides Gemini&apos;s next follow-up):
-                    </label>
-                    <textarea
-                      id="answerDraft"
-                      rows={2}
-                      placeholder="e.g. Before this we spent 8 hours editing manually every week..."
-                      value={answerDraft}
-                      onChange={(e) => setAnswerDraft(e.target.value)}
-                      className="field-control mt-1.5 text-xs"
-                    />
+                {/* Live Automatic Speech-to-Text Box (Read-Only Live Transcript!) */}
+                {recorder.state === "recording" && !interviewEnded && (
+                  <div className="mt-4 rounded-xl border border-white/10 bg-black/35 p-3">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300">
+                        <Mic className="h-3 w-3" aria-hidden="true" />
+                        {statusMessage || (stt.listening ? "Live transcript (auto)" : "Mic listening…")}
+                      </span>
+                      {autoAdvance && silence.silenceProgress > 0 && (
+                        <span className="font-mono text-violet-300">
+                          Next in {Math.max(1, Math.ceil((1 - silence.silenceProgress) * 2.6))}s
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1.5 min-h-[2.5rem] text-xs leading-relaxed text-slate-200">
+                      {stt.combinedTranscript || (
+                        <span className="italic text-slate-400">
+                          Start speaking your answer — words appear here automatically (or transcribed via Groq Whisper when you finish).
+                        </span>
+                      )}
+                    </p>
+                    {autoAdvance && silence.silenceProgress > 0 && (
+                      <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full rounded-full bg-violet-400 transition-all duration-100"
+                          style={{ width: `${Math.round(silence.silenceProgress * 100)}%` }}
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -562,63 +691,45 @@ export default function InterviewPage() {
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => void playQuestionVoice(currentQuestion)}
-                      disabled={!voiceEnabled}
+                      onClick={() => void speakQuestionAndListen(currentQuestion, recorder.state === "recording")}
+                      disabled={!voiceEnabled || processingTurn}
                       className="rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/5 disabled:opacity-45"
                     >
-                      Replay Voice
+                      Replay
                     </button>
-                    {!isLiveMode && (
-                      <button
-                        type="button"
-                        onClick={() => setAutoAdvance((prev) => !prev)}
-                        className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                          autoAdvance
-                            ? "border-violet-400/40 bg-violet-500/15 text-violet-200"
-                            : "border-white/15 text-slate-300 hover:bg-white/5"
-                        }`}
-                      >
-                        {autoAdvance ? "Smart Silence: On" : "Smart Silence: Off"}
-                      </button>
-                    )}
-                  </div>
-
-                  {!interviewEnded && (
                     <button
                       type="button"
-                      onClick={() => void handleNextQuestion()}
-                      disabled={loadingNext}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/15 disabled:opacity-50"
+                      onClick={() => setAutoAdvance((prev) => !prev)}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                        autoAdvance
+                          ? "border-violet-400/40 bg-violet-500/15 text-violet-200"
+                          : "border-white/15 text-slate-300 hover:bg-white/5"
+                      }`}
                     >
-                      {loadingNext ? (
+                      {autoAdvance ? "Auto-Next: On" : "Auto-Next: Off"}
+                    </button>
+                  </div>
+
+                  {!interviewEnded && recorder.state === "recording" && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSubmitSpokenAnswer()}
+                      disabled={processingTurn}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
+                    >
+                      {processingTurn ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                       ) : (
                         <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                       )}
-                      {isLiveMode ? "Ask Follow-Up" : "Next Question"}
+                      Done Answering
                     </button>
                   )}
                 </div>
-
-                {autoAdvance && recorder.state === "recording" && !isLiveMode && (
-                  <div className="mt-3 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2">
-                    <div className="flex items-center justify-between text-[11px] text-slate-300">
-                      <span>{silence.isSpeaking ? "Speech detected..." : "Silence countdown"}</span>
-                      <span className="font-mono text-violet-300">
-                        {Math.round(silence.silenceProgress * 100)}%
-                      </span>
-                    </div>
-                    <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/10">
-                      <div
-                        className="h-full rounded-full bg-violet-400 transition-all duration-100"
-                        style={{ width: `${Math.round(silence.silenceProgress * 100)}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
               </div>
             </div>
 
+            {/* Right: Live User Camera Feed + Device Picker + Recording Controls */}
             <div className="glass-panel flex flex-col overflow-hidden rounded-2xl lg:col-span-7">
               <div className="relative aspect-video w-full bg-slate-950">
                 <video
@@ -631,12 +742,12 @@ export default function InterviewPage() {
 
                 <div className="absolute left-3 top-3 flex items-center gap-2">
                   {recorder.state === "recording" ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-red-400/40 bg-red-600/80 px-3 py-1 text-xs font-semibold text-white backdrop-blur">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-red-400/40 bg-red-600/85 px-3 py-1 text-xs font-semibold text-white backdrop-blur">
                       <Circle className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
-                      REC {formatTimer(recorder.elapsedSec)}
+                      REC {formatTimer(recorder.elapsedSec)} · You + Maya
                     </span>
                   ) : recorder.state === "paused" ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/80 px-3 py-1 text-xs font-semibold text-slate-950 backdrop-blur">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/85 px-3 py-1 text-xs font-semibold text-slate-950 backdrop-blur">
                       PAUSED {formatTimer(recorder.elapsedSec)}
                     </span>
                   ) : (
@@ -657,7 +768,8 @@ export default function InterviewPage() {
                         : "Enable your camera and microphone"}
                     </p>
                     <p className="mt-1.5 max-w-sm text-xs text-slate-400">
-                      {recorder.error ?? "Records locally, then uploads securely to your private Supabase bucket."}
+                      {recorder.error ??
+                        "We automatically skip virtual cameras like DroidCam and pick your real webcam when available."}
                     </p>
                     <button
                       type="button"
@@ -671,10 +783,45 @@ export default function InterviewPage() {
                 )}
               </div>
 
+              {/* Camera & Microphone Device Pickers (fixes DroidCam easily!) */}
+              {recorder.state === "ready" &&
+                (recorder.videoDevices.length > 0 || recorder.audioDevices.length > 0) && (
+                  <div className="grid gap-3 border-t border-white/10 bg-black/25 px-4 py-3 sm:grid-cols-2">
+                    <label className="block text-[11px] text-slate-300">
+                      <span className="mb-1 block font-medium text-slate-400">Camera</span>
+                      <select
+                        value={recorder.selectedVideoId}
+                        onChange={(e) => void recorder.switchCamera(e.target.value)}
+                        className="w-full rounded-lg border border-white/15 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                      >
+                        {recorder.videoDevices.map((d) => (
+                          <option key={d.deviceId} value={d.deviceId}>
+                            {d.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block text-[11px] text-slate-300">
+                      <span className="mb-1 block font-medium text-slate-400">Microphone</span>
+                      <select
+                        value={recorder.selectedAudioId}
+                        onChange={(e) => void recorder.switchMicrophone(e.target.value)}
+                        className="w-full rounded-lg border border-white/15 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                      >
+                        {recorder.audioDevices.map((d) => (
+                          <option key={d.deviceId} value={d.deviceId}>
+                            {d.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                )}
+
               <div className="flex flex-col gap-4 border-t border-white/10 p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-3">
                   <Mic className="h-4 w-4 shrink-0 text-slate-300" aria-hidden="true" />
-                  <div className="w-28">
+                  <div className="w-32">
                     <div className="h-2 overflow-hidden rounded-full bg-white/10">
                       <div
                         className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-75"
@@ -682,7 +829,7 @@ export default function InterviewPage() {
                       />
                     </div>
                     <p className="mt-1 text-[10px] text-slate-400">
-                      {recorder.mimeType ? recorder.mimeType.split(";")[0] : "No stream yet"}
+                      {recorder.mimeType ? `${recorder.mimeType.split(";")[0]} · Mixed audio` : "No stream yet"}
                     </p>
                   </div>
                 </div>
@@ -695,7 +842,7 @@ export default function InterviewPage() {
                       className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-500"
                     >
                       <Circle className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                      Start Recording
+                      Start Interview & Record
                     </button>
                   )}
 

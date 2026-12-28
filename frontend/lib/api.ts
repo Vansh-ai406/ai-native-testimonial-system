@@ -214,6 +214,24 @@ export async function synthesizeSpeech(
   return response.blob();
 }
 
+export function transcribeAnswerClip(
+  token: string,
+  audioBlob: Blob,
+  language?: string
+): Promise<{ text: string; language: string | null; provider: string }> {
+  const formData = new FormData();
+  const ext = audioBlob.type.includes("wav") ? "wav" : audioBlob.type.includes("mp4") ? "mp4" : "webm";
+  formData.append("file", audioBlob, `answer.${ext}`);
+  if (language) {
+    formData.append("language", language);
+  }
+  return requestJson("/api/v1/interviews/transcribe", {
+    method: "POST",
+    token,
+    body: formData,
+  });
+}
+
 export function uploadInterviewVideo(
   token: string,
   sessionId: string,

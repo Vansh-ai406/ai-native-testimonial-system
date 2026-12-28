@@ -1,12 +1,13 @@
 "use client";
 
-import type { BusinessContext } from "@/types";
+import type { BusinessContext, TranscriptEntry } from "@/types";
 
 const BUSINESS_CONTEXT_KEY = "voxareel_business_context";
 const RECORDING_META_KEY = "voxareel_recording_meta";
 const ACTIVE_SESSION_KEY = "voxareel_active_session_id";
 const ACTIVE_JOB_KEY = "voxareel_active_job_id";
 const ACTIVE_PROFILE_KEY = "voxareel_active_profile_id";
+const TRANSCRIPT_KEY = "voxareel_live_transcript";
 
 export interface RecordingMeta {
   mimeType: string;
@@ -87,4 +88,19 @@ export function loadActiveIds(): {
     jobId: window.sessionStorage.getItem(ACTIVE_JOB_KEY),
     businessProfileId: window.sessionStorage.getItem(ACTIVE_PROFILE_KEY),
   };
+}
+
+export function saveInterviewTranscript(entries: TranscriptEntry[]): void {
+  if (typeof window === "undefined") return;
+  window.sessionStorage.setItem(TRANSCRIPT_KEY, JSON.stringify(entries));
+}
+
+export function loadInterviewTranscript(): TranscriptEntry[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.sessionStorage.getItem(TRANSCRIPT_KEY);
+    return raw ? (JSON.parse(raw) as TranscriptEntry[]) : [];
+  } catch {
+    return [];
+  }
 }

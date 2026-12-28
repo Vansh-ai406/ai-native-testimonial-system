@@ -8,12 +8,13 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from api.interview import get_question_engine, get_tts_service
+from api.interview import get_question_engine, get_stt_service, get_tts_service
 from core.config import Settings
 from core.exceptions import AppError, ConfigurationError, ValidationDomainError
 from core.security import AuthenticatedUser, get_current_user
 from main import app
 from services.question_engine import ConversationTurn, GeminiQuestionEngine
+from services.stt import STTProvider, TranscriptResult
 from services.tts import (
     EdgeTTSProvider,
     ElevenLabsTTSProvider,
@@ -166,5 +167,33 @@ def test_tts_endpoint_streams_audio_bytes() -> None:
         assert response.headers["content-type"] == "audio/mpeg"
         assert response.headers["x-tts-voice"] == "en-US-AriaNeural"
         assert response.content == b"ID3-fake-mp3-bytes"
+    finally:
+        app.dependency_overrides.clear()
+
+
+class _FakeSTT(STTProvider):
+    async def transcribe(self, audio_path, language=None):
+        return TranscriptResult(
+            text="I loved how fast delivery was.",
+            language="en",
+            provider="groq",
+        )
+
+
+def test_transcribe_answer_endpoint_returns_transcript() -> None:
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        user_id="00000000-0000-0000-0000-000000000001",
+        email="tester@example.com",
+    )
+    app.dependency_overrides[get_stt_service] = lambda: _FakeSTT()
+    try:
+        response = client.post(
+            "/api/v1/interviews/transcribe",
+            files={"file": ("answer.wav", b"RIFF-fake-wav", "audio/wav")},
+            data={"language": "English"},
+        )
+        assert response.status_code == 200
+        assert response.json()["text"] == "I loved how fast delivery was."
+        assert response.json()["provider"] == "groq"
     finally:
         app.dependency_overrides.clear()

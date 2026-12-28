@@ -1,10 +1,13 @@
 """Business profiles and autonomous AI interview routes."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
 
-from core.exceptions import ResourceNotFoundError
+from core.config import get_settings
+from core.exceptions import ResourceNotFoundError, ValidationDomainError
 from core.security import (
     AuthenticatedUser,
     enforce_ai_rate_limit,
@@ -19,7 +22,9 @@ from schemas.interview import (
     TTSRequest,
 )
 from services.question_engine import ConversationTurn, GeminiQuestionEngine
+from services.stt import STTProvider, get_stt_provider
 from services.tts import TTSProvider, get_tts_provider
+from services.video_editor import extract_audio_wav
 
 router = APIRouter(prefix="/api/v1/interviews", tags=["interviews"])
 
@@ -32,6 +37,11 @@ def get_question_engine() -> GeminiQuestionEngine:
 def get_tts_service() -> TTSProvider:
     """Dependency provider for TTSProvider (overridable in tests)."""
     return get_tts_provider()
+
+
+def get_stt_service() -> STTProvider:
+    """Dependency provider for STTProvider (overridable in tests)."""
+    return get_stt_provider()
 
 
 @router.post("/business-profiles", status_code=201)
@@ -303,3 +313,37 @@ async def synthesize_question_speech(
             "Cache-Control": "no-store",
         },
     )
+
+
+@router.post("/transcribe", dependencies=[Depends(enforce_ai_rate_limit)])
+async def transcribe_answer_clip(
+    file: UploadFile = File(...),
+    language: str | None = Form(default=None),
+    _current_user: AuthenticatedUser = Depends(get_current_user),
+    stt: STTProvider = Depends(get_stt_service),
+) -> dict[str, object]:
+    """Transcribe a short spoken answer clip via Groq/Deepgram STT for Gemini follow-ups."""
+    settings = get_settings()
+    max_bytes = min(settings.max_upload_size_bytes, 25 * 1024 * 1024)
+    content = await file.read(max_bytes + 1)
+    if not content:
+        raise ValidationDomainError("Uploaded audio clip is empty.")
+    if len(content) > max_bytes:
+        raise ValidationDomainError("Audio clip exceeds the 25 MB transcription limit.")
+
+    raw_suffix = Path(file.filename or "answer.webm").suffix.lower()
+    suffix = raw_suffix if raw_suffix in {".webm", ".wav", ".mp3", ".m4a", ".ogg", ".mp4"} else ".webm"
+
+    with TemporaryDirectory() as tmp:
+        raw_path = Path(tmp) / f"answer{suffix}"
+        wav_path = Path(tmp) / "answer.wav"
+        raw_path.write_bytes(content)
+        # Convert non-WAV browser clips to clean 16kHz mono PCM for reliable Whisper STT.
+        target_audio = raw_path if suffix == ".wav" else extract_audio_wav(raw_path, wav_path)
+        result = await stt.transcribe(target_audio, language=language)
+
+    return {
+        "text": result.text,
+        "language": result.language,
+        "provider": result.provider,
+    }
