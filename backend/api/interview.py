@@ -41,6 +41,7 @@ async def create_business_profile(
     supabase: SupabaseClient = Depends(get_supabase_client),
 ) -> dict[str, object]:
     """Create a validated business profile owned by the current user."""
+    await supabase.upsert_user(current_user.id, current_user.email)
     return await supabase.insert(
         "business_profiles",
         {

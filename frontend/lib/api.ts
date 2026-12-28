@@ -154,6 +154,20 @@ export function listBusinessProfiles(token: string): Promise<BackendBusinessProf
   });
 }
 
+export interface BackendInterviewSession {
+  id: string;
+  user_id: string;
+  business_profile_id: string;
+  status: "draft" | "in_progress" | "recorded" | "processing" | "completed" | "failed";
+  current_question_index: number;
+  max_questions: number;
+  created_at: string;
+}
+
+export function listInterviewSessions(token: string): Promise<BackendInterviewSession[]> {
+  return requestJson<BackendInterviewSession[]>("/api/v1/interviews/sessions", { token });
+}
+
 export function startInterview(
   token: string,
   businessProfileId: string,

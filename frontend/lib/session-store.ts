@@ -4,6 +4,9 @@ import type { BusinessContext } from "@/types";
 
 const BUSINESS_CONTEXT_KEY = "voxareel_business_context";
 const RECORDING_META_KEY = "voxareel_recording_meta";
+const ACTIVE_SESSION_KEY = "voxareel_active_session_id";
+const ACTIVE_JOB_KEY = "voxareel_active_job_id";
+const ACTIVE_PROFILE_KEY = "voxareel_active_profile_id";
 
 export interface RecordingMeta {
   mimeType: string;
@@ -12,13 +15,6 @@ export interface RecordingMeta {
   recordedAt: string;
   objectUrl?: string;
 }
-
-/**
- * Ephemeral browser session helpers for Phase 2 UI flow.
- * Note: blob object URLs live only in the current tab session and are
- * replaced with private Supabase Storage uploads in Phase 5.
- * Never store API keys or secrets here.
- */
 
 export function saveBusinessContext(ctx: BusinessContext): void {
   if (typeof window === "undefined") return;
@@ -53,4 +49,42 @@ export function loadRecordingMeta(): RecordingMeta | null {
 export function clearRecordingMeta(): void {
   if (typeof window === "undefined") return;
   window.sessionStorage.removeItem(RECORDING_META_KEY);
+}
+
+export function saveActiveIds(ids: {
+  sessionId?: string | null;
+  jobId?: string | null;
+  businessProfileId?: string | null;
+}): void {
+  if (typeof window === "undefined") return;
+  if (ids.sessionId !== undefined) {
+    if (ids.sessionId) window.sessionStorage.setItem(ACTIVE_SESSION_KEY, ids.sessionId);
+    else window.sessionStorage.removeItem(ACTIVE_SESSION_KEY);
+  }
+  if (ids.jobId !== undefined) {
+    if (ids.jobId) window.sessionStorage.setItem(ACTIVE_JOB_KEY, ids.jobId);
+    else window.sessionStorage.removeItem(ACTIVE_JOB_KEY);
+  }
+  if (ids.businessProfileId !== undefined) {
+    if (ids.businessProfileId) {
+      window.sessionStorage.setItem(ACTIVE_PROFILE_KEY, ids.businessProfileId);
+    } else {
+      window.sessionStorage.removeItem(ACTIVE_PROFILE_KEY);
+    }
+  }
+}
+
+export function loadActiveIds(): {
+  sessionId: string | null;
+  jobId: string | null;
+  businessProfileId: string | null;
+} {
+  if (typeof window === "undefined") {
+    return { sessionId: null, jobId: null, businessProfileId: null };
+  }
+  return {
+    sessionId: window.sessionStorage.getItem(ACTIVE_SESSION_KEY),
+    jobId: window.sessionStorage.getItem(ACTIVE_JOB_KEY),
+    businessProfileId: window.sessionStorage.getItem(ACTIVE_PROFILE_KEY),
+  };
 }

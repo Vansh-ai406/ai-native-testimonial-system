@@ -128,6 +128,27 @@ class SupabaseClient:
         rows = response.json()
         return rows[0] if isinstance(rows, list) and rows else rows
 
+    async def upsert_user(self, user_id: str, email: str | None = None) -> dict[str, Any]:
+        """Ensure an authenticated auth.users row also exists in public.users."""
+        self.ensure_configured()
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.post(
+                f"{self._base_url}/rest/v1/users",
+                params={"on_conflict": "id"},
+                json={"id": user_id, "email": email},
+                headers=self._service_headers(
+                    {"Prefer": "resolution=merge-duplicates,return=representation"}
+                ),
+            )
+        if response.status_code >= 400:
+            raise AppError(
+                message="Failed to sync authenticated user profile.",
+                status_code=502,
+                error_code="database_error",
+            )
+        rows = response.json()
+        return rows[0] if isinstance(rows, list) and rows else rows
+
     async def update(
         self,
         table: str,

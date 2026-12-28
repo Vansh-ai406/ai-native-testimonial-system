@@ -5,6 +5,8 @@ import {
   Clapperboard,
   FileVideo2,
   LayoutDashboard,
+  LogIn,
+  LogOut,
   Menu,
   Mic,
   Settings,
@@ -14,6 +16,7 @@ import {
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
+import { useAuth } from "@/hooks/useAuth";
 
 const APP_NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -34,6 +37,7 @@ interface AppShellProps {
 export function AppShell({ title, subtitle, actions, children }: AppShellProps) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const auth = useAuth();
 
   return (
     <div className="flex min-h-screen flex-col lg:flex-row">
@@ -76,11 +80,36 @@ export function AppShell({ title, subtitle, actions, children }: AppShellProps) 
         </nav>
 
         <div className="mt-6 rounded-xl border border-white/10 bg-white/[0.03] p-3 text-xs text-slate-300">
-          <p className="font-medium text-white">Phase 2 — Frontend UI</p>
-          <p className="mt-1 leading-relaxed text-slate-400">
-            Webcam capture is live locally. AI questioning, Supabase & FFmpeg
-            connect in Phases 3–6.
-          </p>
+          {auth.user ? (
+            <>
+              <p className="font-medium text-emerald-300">Signed in</p>
+              <p className="mt-0.5 truncate text-[11px] text-slate-300" title={auth.user.email ?? ""}>
+                {auth.user.email}
+              </p>
+              <button
+                type="button"
+                onClick={() => void auth.signOut()}
+                className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/15 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition hover:bg-white/10"
+              >
+                <LogOut className="h-3 w-3" aria-hidden="true" />
+                Sign Out
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="font-medium text-white">Sign in for live AI</p>
+              <p className="mt-1 leading-relaxed text-slate-400">
+                Connect Supabase Auth to run real Gemini interviews & FFmpeg renders.
+              </p>
+              <Link
+                href="/login"
+                className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-blue-500"
+              >
+                <LogIn className="h-3 w-3" aria-hidden="true" />
+                Sign In / Sign Up
+              </Link>
+            </>
+          )}
         </div>
       </aside>
 
