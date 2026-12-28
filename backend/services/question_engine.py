@@ -8,6 +8,7 @@ questions when the API key is missing or the upstream call fails.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import httpx
@@ -16,7 +17,10 @@ from pydantic import BaseModel, Field, ValidationError
 from core.config import Settings, get_settings, is_configured
 from core.exceptions import AppError, ConfigurationError
 
+logger = logging.getLogger("voxareel.gemini")
+
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+_FALLBACK_GEMINI_MODELS = ("gemini-3-flash-preview", "gemini-flash-lite-latest")
 
 INTERVIEW_STAGES = (
     "intro_and_problem",
@@ -106,10 +110,11 @@ class GeminiQuestionEngine:
 
     async def _call_gemini(self, system_prompt: str, user_prompt: str) -> GeneratedQuestion:
         self.ensure_configured()
-        url = (
-            f"{GEMINI_API_BASE}/{self.settings.gemini_model}:generateContent"
-            f"?key={self.settings.gemini_api_key}"
-        )
+        models_to_try: list[str] = [self.settings.gemini_model]
+        for candidate in _FALLBACK_GEMINI_MODELS:
+            if candidate not in models_to_try:
+                models_to_try.append(candidate)
+
         payload: dict[str, Any] = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
@@ -121,37 +126,78 @@ class GeminiQuestionEngine:
             },
         }
 
-        try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                response = await client.post(url, json=payload)
-        except httpx.TimeoutException as exc:
-            raise AppError(
-                message="Gemini API timed out while generating the next question.",
-                status_code=504,
-                error_code="ai_provider_timeout",
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise AppError(
-                message="Unable to reach the Google Gemini API.",
-                status_code=502,
-                error_code="ai_provider_unreachable",
-            ) from exc
+        last_status: int | None = None
+        last_error: AppError | None = None
+        response: httpx.Response | None = None
 
-        if response.status_code == 429:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for model in models_to_try:
+                url = f"{GEMINI_API_BASE}/{model}:generateContent"
+                try:
+                    resp = await client.post(
+                        url,
+                        params={"key": self.settings.gemini_api_key},
+                        json=payload,
+                    )
+                except httpx.TimeoutException:
+                    logger.warning("Gemini model %s timed out; trying fallback.", model)
+                    last_error = AppError(
+                        message="Gemini API timed out while generating the next question.",
+                        status_code=504,
+                        error_code="ai_provider_timeout",
+                    )
+                    continue
+                except httpx.HTTPError as exc:
+                    raise AppError(
+                        message="Unable to reach the Google Gemini API.",
+                        status_code=502,
+                        error_code="ai_provider_unreachable",
+                    ) from exc
+
+                if resp.status_code == 200:
+                    response = resp
+                    break
+
+                if resp.status_code == 429:
+                    last_status = 429
+                    last_error = AppError(
+                        message="Gemini API rate limit or quota reached. Please try again shortly.",
+                        status_code=429,
+                        error_code="ai_rate_limited",
+                    )
+                    logger.warning("Gemini model %s rate-limited (429); trying fallback.", model)
+                    continue
+
+                if resp.status_code in (401, 403):
+                    raise AppError(
+                        message="Gemini API rejected the configured GEMINI_API_KEY.",
+                        status_code=502,
+                        error_code="ai_auth_failed",
+                    )
+
+                if resp.status_code in (404, 500, 502, 503, 504):
+                    last_status = resp.status_code
+                    logger.warning(
+                        "Gemini model %s returned HTTP %s; trying fallback.",
+                        model,
+                        resp.status_code,
+                    )
+                    continue
+
+                last_status = resp.status_code
+                break
+
+        if response is None:
+            if last_error is not None and last_status is None:
+                raise last_error
+            if last_status == 429 and last_error is not None:
+                raise last_error
+            detail = f" (HTTP {last_status})" if last_status else ""
             raise AppError(
-                message="Gemini API rate limit or quota reached. Please try again shortly.",
-                status_code=429,
-                error_code="ai_rate_limited",
-            )
-        if response.status_code in (401, 403):
-            raise AppError(
-                message="Gemini API rejected the configured GEMINI_API_KEY.",
-                status_code=502,
-                error_code="ai_auth_failed",
-            )
-        if response.status_code >= 400:
-            raise AppError(
-                message="Gemini API failed to generate an interview question.",
+                message=(
+                    f"Gemini API temporarily unavailable{detail}. "
+                    "Please click Start Live AI Interview again in a few seconds."
+                ),
                 status_code=502,
                 error_code="ai_provider_error",
             )
@@ -162,7 +208,9 @@ class GeminiQuestionEngine:
             .get("content", {})
             .get("parts", [{}])[0]
             .get("text", "")
-        )
+        ).strip()
+        if raw_text.startswith("```"):
+            raw_text = raw_text.strip("`").removeprefix("json").strip()
         if not raw_text:
             raise AppError(
                 message="Gemini returned an empty response.",
