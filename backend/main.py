@@ -3,8 +3,14 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from api.auth import router as auth_router
 from api.health import router as health_router
+from api.interview import router as interview_router
+from api.process import router as process_router
+from api.reel import router as reel_router
+from api.upload import router as upload_router
 from core.config import get_settings
+from core.exceptions import register_exception_handlers
 
 
 def create_app() -> FastAPI:
@@ -22,6 +28,8 @@ def create_app() -> FastAPI:
         redoc_url="/redoc",
     )
 
+    register_exception_handlers(application)
+
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
@@ -31,6 +39,11 @@ def create_app() -> FastAPI:
     )
 
     application.include_router(health_router)
+    application.include_router(auth_router)
+    application.include_router(interview_router)
+    application.include_router(upload_router)
+    application.include_router(process_router)
+    application.include_router(reel_router)
 
     @application.get("/", tags=["root"])
     async def root() -> dict[str, str]:
