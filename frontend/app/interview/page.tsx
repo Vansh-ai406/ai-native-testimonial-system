@@ -29,7 +29,9 @@ import { useSilenceDetection } from "@/hooks/useSilenceDetection";
 import { useSpeechToText } from "@/hooks/useSpeechToText";
 import {
   createBusinessProfile,
+  endLiveAvatarSession,
   startInterview,
+  startLiveAvatarSession,
   submitAnswerAndGetNext,
   synthesizeSpeech,
   transcribeAnswerClip,
@@ -108,6 +110,11 @@ export default function InterviewPage() {
   const [selectedVoice, setSelectedVoice] = useState(NATURAL_VOICES[0].id);
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [avatarMode, setAvatarMode] = useState<"idle" | "speaking" | "listening" | "thinking">("idle");
+  const [tavusSession, setTavusSession] = useState<{
+    conversation_id: string;
+    conversation_url: string;
+  } | null>(null);
+  const [startingTavus, setStartingTavus] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const recorder = useMediaRecorder();
@@ -389,6 +396,41 @@ export default function InterviewPage() {
     void speakQuestionAndListen(currentQuestion, true);
   };
 
+  const handleToggleTavus = async () => {
+    setErrorMsg(null);
+    if (tavusSession) {
+      if (auth.accessToken) {
+        await endLiveAvatarSession(auth.accessToken, tavusSession.conversation_id).catch(
+          () => undefined
+        );
+      }
+      setTavusSession(null);
+      return;
+    }
+
+    if (!auth.accessToken) {
+      setErrorMsg("Sign in first to launch the free Tavus live video host.");
+      return;
+    }
+
+    setStartingTavus(true);
+    try {
+      const created = await startLiveAvatarSession(auth.accessToken, context);
+      setTavusSession({
+        conversation_id: created.conversation_id,
+        conversation_url: created.conversation_url,
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Tavus live video host is not configured yet."
+      );
+    } finally {
+      setStartingTavus(false);
+    }
+  };
+
   const progressPct = Math.round((Math.min(questionNumber, MAX_QUESTIONS) / MAX_QUESTIONS) * 100);
 
   return (
@@ -620,9 +662,52 @@ export default function InterviewPage() {
           )}
 
           <div className="grid gap-5 lg:grid-cols-12">
-            {/* Left: Friendly Realistic AI Host ("Maya") + Question + Live Speech Transcript */}
+            {/* Left: Photorealistic AI Host OR Live Moving Tavus Video Call + Question */}
             <div className="flex flex-col gap-4 lg:col-span-5">
-              <AiAvatar mode={avatarMode} audioLevel={recorder.aiAudioLevel} label="Maya · AI Host" />
+              {tavusSession ? (
+                <div className="glass-panel relative overflow-hidden rounded-2xl ring-2 ring-emerald-400/50">
+                  <div className="flex items-center justify-between border-b border-white/10 bg-black/50 px-3 py-2 text-xs">
+                    <span className="font-semibold text-emerald-300">
+                      ● Live Video Host (Tavus CVI)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleTavus()}
+                      className="rounded-lg border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-[11px] font-medium text-red-200 hover:bg-red-500/30"
+                    >
+                      End Live Host
+                    </button>
+                  </div>
+                  <iframe
+                    src={tavusSession.conversation_url}
+                    title="Live Tavus AI Interviewer"
+                    allow="camera; microphone; autoplay; display-capture; fullscreen"
+                    className="aspect-[4/3] w-full bg-black"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <AiAvatar mode={avatarMode} audioLevel={recorder.aiAudioLevel} label="Maya · AI Host" />
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleTavus()}
+                    disabled={startingTavus}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-violet-400/30 bg-violet-500/10 px-3 py-2 text-xs font-medium text-violet-200 transition hover:bg-violet-500/20 disabled:opacity-50"
+                  >
+                    {startingTavus ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        Connecting Live Moving Host…
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        Switch to Live Moving Video Host (Tavus Free Tier · 25 min/mo)
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
 
               <div className="glass-panel rounded-2xl p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">

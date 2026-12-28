@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     edge_tts_voice: str = "en-US-AvaMultilingualNeural"
     elevenlabs_api_key: str = ""
 
+    # Optional real-time talking video avatar (Tavus CVI free tier: 25 min/mo)
+    tavus_api_key: str = ""
+    tavus_replica_id: str = ""
+    tavus_pal_id: str = ""
+
     # Supabase (Phase 3+)
     supabase_url: str = ""
     supabase_anon_key: str = ""
@@ -97,6 +102,12 @@ class Settings(BaseSettings):
         if provider == "deepgram":
             return is_configured(self.deepgram_api_key)
         return is_configured(self.groq_api_key)
+
+    @property
+    def tavus_configured(self) -> bool:
+        return is_configured(self.tavus_api_key) and (
+            is_configured(self.tavus_replica_id) or is_configured(self.tavus_pal_id)
+        )
 
 
 @lru_cache

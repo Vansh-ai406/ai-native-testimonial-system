@@ -22,5 +22,6 @@ async def health_check() -> dict[str, object]:
             "stt_provider": settings.stt_provider,
             "stt_configured": settings.stt_configured,
             "tts_provider": settings.tts_provider,
+            "tavus_configured": settings.tavus_configured,
         },
     }

@@ -232,6 +232,34 @@ export function transcribeAnswerClip(
   });
 }
 
+export function startLiveAvatarSession(
+  token: string,
+  ctx: BusinessContext
+): Promise<{ conversation_id: string; conversation_url: string; status: string }> {
+  return requestJson("/api/v1/interviews/avatar/session", {
+    method: "POST",
+    token,
+    body: JSON.stringify({
+      business_name: ctx.businessName,
+      category: ctx.category,
+      description: ctx.description,
+      target_audience: ctx.targetAudience,
+      tone: ctx.tone,
+      language: ctx.language,
+    }),
+  });
+}
+
+export function endLiveAvatarSession(
+  token: string,
+  conversationId: string
+): Promise<{ status: string; conversation_id: string }> {
+  return requestJson(`/api/v1/interviews/avatar/${encodeURIComponent(conversationId)}/end`, {
+    method: "POST",
+    token,
+  });
+}
+
 export function uploadInterviewVideo(
   token: string,
   sessionId: string,

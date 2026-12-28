@@ -23,6 +23,7 @@ from schemas.interview import (
 )
 from services.question_engine import ConversationTurn, GeminiQuestionEngine
 from services.stt import STTProvider, get_stt_provider
+from services.tavus_avatar import TavusAvatarService
 from services.tts import TTSProvider, get_tts_provider
 from services.video_editor import extract_audio_wav
 
@@ -42,6 +43,11 @@ def get_tts_service() -> TTSProvider:
 def get_stt_service() -> STTProvider:
     """Dependency provider for STTProvider (overridable in tests)."""
     return get_stt_provider()
+
+
+def get_tavus_service() -> TavusAvatarService:
+    """Dependency provider for TavusAvatarService (overridable in tests)."""
+    return TavusAvatarService()
 
 
 @router.post("/business-profiles", status_code=201)
@@ -347,3 +353,24 @@ async def transcribe_answer_clip(
         "language": result.language,
         "provider": result.provider,
     }
+
+
+@router.post("/avatar/session", dependencies=[Depends(enforce_ai_rate_limit)])
+async def start_live_avatar_session(
+    payload: BusinessProfileCreate,
+    _current_user: AuthenticatedUser = Depends(get_current_user),
+    tavus: TavusAvatarService = Depends(get_tavus_service),
+) -> dict[str, str]:
+    """Create a real-time moving Tavus CVI WebRTC interviewer session (optional free tier)."""
+    return await tavus.create_conversation(payload.model_dump())
+
+
+@router.post("/avatar/{conversation_id}/end")
+async def end_live_avatar_session(
+    conversation_id: str,
+    _current_user: AuthenticatedUser = Depends(get_current_user),
+    tavus: TavusAvatarService = Depends(get_tavus_service),
+) -> dict[str, str]:
+    """End a live Tavus CVI session immediately to preserve free minutes."""
+    await tavus.end_conversation(conversation_id)
+    return {"status": "ended", "conversation_id": conversation_id}
