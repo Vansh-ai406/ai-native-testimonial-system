@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     deepgram_api_key: str = ""
 
     tts_provider: str = "edge_tts"
-    edge_tts_voice: str = "en-US-AriaNeural"
+    edge_tts_voice: str = "en-US-AvaMultilingualNeural"
     elevenlabs_api_key: str = ""
 
     # Supabase (Phase 3+)

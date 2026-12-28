@@ -30,10 +30,21 @@ class TTSProvider(ABC):
 
 
 class EdgeTTSProvider(TTSProvider):
-    """Free neural TTS backed by Microsoft Edge Read Aloud (no API key needed)."""
+    """Free neural TTS backed by Microsoft Edge Multilingual Neural voices.
 
-    def __init__(self, default_voice: str = "en-US-AriaNeural") -> None:
+    Defaults to en-US-AvaMultilingualNeural with slightly relaxed conversational
+    prosody (rate='-5%', pitch='-1Hz') so questions sound warm and human.
+    """
+
+    def __init__(
+        self,
+        default_voice: str = "en-US-AvaMultilingualNeural",
+        rate: str = "-5%",
+        pitch: str = "-1Hz",
+    ) -> None:
         self.default_voice = default_voice
+        self.rate = rate
+        self.pitch = pitch
 
     async def synthesize(self, text: str, voice: str | None = None) -> tuple[bytes, str, str]:
         selected_voice = validate_voice_name(voice or self.default_voice)
@@ -46,7 +57,12 @@ class EdgeTTSProvider(TTSProvider):
             ) from exc
 
         try:
-            communicator = edge_tts.Communicate(text=text, voice=selected_voice)
+            communicator = edge_tts.Communicate(
+                text=text,
+                voice=selected_voice,
+                rate=self.rate,
+                pitch=self.pitch,
+            )
             chunks: list[bytes] = []
             async for chunk in communicator.stream():
                 if chunk.get("type") == "audio" and chunk.get("data"):

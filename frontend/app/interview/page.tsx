@@ -75,6 +75,13 @@ const TONES: BusinessContext["tone"][] = [
 const LANGUAGES = ["English", "Spanish", "French", "German", "Hindi"];
 const MAX_QUESTIONS = 5;
 
+const NATURAL_VOICES = [
+  { id: "en-US-AvaMultilingualNeural", label: "Ava (Warm & Natural)" },
+  { id: "en-US-EmmaMultilingualNeural", label: "Emma (Friendly & Crisp)" },
+  { id: "en-US-AndrewMultilingualNeural", label: "Andrew (Warm Male)" },
+  { id: "en-US-BrianMultilingualNeural", label: "Brian (Studio Male)" },
+];
+
 function formatTimer(seconds: number): string {
   const mins = Math.floor(seconds / 60);
   const secs = seconds % 60;
@@ -98,6 +105,7 @@ export default function InterviewPage() {
   const [processingTurn, setProcessingTurn] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string>("");
   const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [selectedVoice, setSelectedVoice] = useState(NATURAL_VOICES[0].id);
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [avatarMode, setAvatarMode] = useState<"idle" | "speaking" | "listening" | "thinking">("idle");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -182,7 +190,7 @@ export default function InterviewPage() {
 
       if (auth.accessToken) {
         try {
-          const mp3Blob = await synthesizeSpeech(auth.accessToken, text);
+          const mp3Blob = await synthesizeSpeech(auth.accessToken, text, selectedVoice);
           await recorder.playAiAudioBlob(mp3Blob, afterSpeech);
           return;
         } catch (err) {
@@ -203,7 +211,7 @@ export default function InterviewPage() {
         afterSpeech();
       }
     },
-    [auth.accessToken, recorder, stt, voiceEnabled]
+    [auth.accessToken, recorder, selectedVoice, stt, voiceEnabled]
   );
 
   const handleContextSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -617,24 +625,38 @@ export default function InterviewPage() {
               <AiAvatar mode={avatarMode} audioLevel={recorder.aiAudioLevel} label="Maya · AI Host" />
 
               <div className="glass-panel rounded-2xl p-5">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold uppercase tracking-wider text-blue-300">
                     {interviewEnded
                       ? "Interview Complete"
                       : `Question ${questionNumber} of ${MAX_QUESTIONS}`}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setVoiceEnabled((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/5"
-                  >
-                    {voiceEnabled ? (
-                      <Volume2 className="h-3.5 w-3.5 text-blue-300" aria-hidden="true" />
-                    ) : (
-                      <VolumeX className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                    )}
-                    {voiceEnabled ? "Voice On" : "Voice Off"}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label="AI interviewer voice"
+                      value={selectedVoice}
+                      onChange={(e) => setSelectedVoice(e.target.value)}
+                      className="rounded-lg border border-white/15 bg-slate-950 px-2 py-1 text-[11px] text-slate-200"
+                    >
+                      {NATURAL_VOICES.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setVoiceEnabled((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/5"
+                    >
+                      {voiceEnabled ? (
+                        <Volume2 className="h-3.5 w-3.5 text-blue-300" aria-hidden="true" />
+                      ) : (
+                        <VolumeX className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                      )}
+                      {voiceEnabled ? "On" : "Off"}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/10">
