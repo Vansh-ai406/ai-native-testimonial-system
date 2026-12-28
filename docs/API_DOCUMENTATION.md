@@ -40,9 +40,4 @@ All application errors return structured JSON without leaking stack traces or se
 | `POST` | `/api/v1/interviews/start` | Bearer JWT | Create session & generate Gemini opening question (rate-limited) |
 | `POST` | `/api/v1/interviews/{session_id}/next` | Bearer JWT | Save answer & generate Gemini follow-up question (rate-limited) |
 | `POST` | `/api/v1/interviews/tts` | Bearer JWT | Synthesize speech via Edge TTS / ElevenLabs (`audio/mpeg`, rate-limited) |
-
-## Explicit Phase Placeholders (Return HTTP `501`)
-
-| Method | Endpoint | Scheduled | Purpose |
-| --- | --- | --- | --- |
-| `POST` | `/api/v1/process/{session_id}` | Phase 5 | Trigger FFmpeg/STT pipeline job (rate-limited) |
+| `POST` | `/api/v1/process/{session_id}` | Bearer JWT | Queue async 4-reel FFmpeg pipeline job (`202 Accepted`, rate-limited) |

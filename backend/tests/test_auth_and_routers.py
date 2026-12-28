@@ -36,15 +36,15 @@ def test_providers_endpoint_exposes_only_booleans() -> None:
     assert isinstance(payload["stt_configured"], bool)
 
 
-def test_phase5_process_route_returns_explicit_501() -> None:
+def test_process_route_returns_503_when_ffmpeg_or_stt_missing() -> None:
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
         user_id="00000000-0000-0000-0000-000000000001",
         email="tester@example.com",
     )
     try:
         r_process = client.post("/api/v1/process/00000000-0000-0000-0000-000000000003")
-        assert r_process.status_code == 501
-        assert r_process.json()["error"]["details"]["scheduled_phase"] == "Phase 5"
+        assert r_process.status_code == 503
+        assert r_process.json()["error"]["code"] == "service_not_configured"
     finally:
         app.dependency_overrides.clear()
 

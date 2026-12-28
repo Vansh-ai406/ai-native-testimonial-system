@@ -210,3 +210,24 @@ class SupabaseClient:
         if signed_path.startswith("http"):
             return signed_path
         return f"{self._base_url}/storage/v1{signed_path}"
+
+    async def download_private_object(self, bucket: str, object_path: str) -> bytes:
+        """Download raw bytes from a private Supabase Storage bucket."""
+        self.ensure_configured()
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            response = await client.get(
+                f"{self._base_url}/storage/v1/object/authenticated/{bucket}/{object_path}",
+                headers={
+                    "apikey": self.settings.supabase_service_role_key,
+                    "Authorization": f"Bearer {self.settings.supabase_service_role_key}",
+                },
+            )
+        if response.status_code == 404:
+            raise ResourceNotFoundError("Stored media file was not found.")
+        if response.status_code >= 400:
+            raise AppError(
+                message="Failed to download media object from private storage.",
+                status_code=502,
+                error_code="storage_download_error",
+            )
+        return response.content
