@@ -32,6 +32,7 @@ from services.video_editor import (
     RenderOptions,
     build_extract_audio_cmd,
     build_render_reel_cmd,
+    build_shortened_master_cmd,
     ensure_ffmpeg_available,
     managed_temp_dir,
 )
@@ -188,3 +189,17 @@ def test_managed_temp_dir_cleans_up_files(tmp_path: Path) -> None:
         (created / "temp.wav").write_bytes(b"123")
         assert (created / "temp.wav").exists()
     assert not work.exists()
+
+
+def test_build_shortened_master_cmd_trims_and_concats_compact_mp4(tmp_path: Path) -> None:
+    cmd = build_shortened_master_cmd(
+        tmp_path / "raw.webm",
+        tmp_path / "shortened_master.mp4",
+        [TimeRange(0.0, 4.0), TimeRange(8.5, 14.0)],
+    )
+    assert cmd[0] == "ffmpeg"
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    assert "concat=n=2:v=1:a=1" in graph
+    assert "libx264" in cmd
+    assert "+faststart" in cmd
+    assert "128k" in cmd

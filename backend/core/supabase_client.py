@@ -252,3 +252,15 @@ class SupabaseClient:
                 error_code="storage_download_error",
             )
         return response.content
+
+    async def delete_private_object(self, bucket: str, object_path: str) -> None:
+        """Delete an object from a private Supabase Storage bucket to free space."""
+        self.ensure_configured()
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            await client.delete(
+                f"{self._base_url}/storage/v1/object/{bucket}/{object_path}",
+                headers={
+                    "apikey": self.settings.supabase_service_role_key,
+                    "Authorization": f"Bearer {self.settings.supabase_service_role_key}",
+                },
+            )

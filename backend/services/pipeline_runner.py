@@ -1,4 +1,14 @@
-"""End-to-end async processing job orchestrator for video -> 4 vertical reels."""
+"""End-to-end async processing job orchestrator for video -> shortened master -> 4 reels.
+
+Storage-efficiency design:
+1. Downloads raw uploaded interview video into an isolated temp directory.
+2. Detects long pauses / dead air with Pydub and trims them into a compact
+   `shortened_master.mp4` ONCE.
+3. Re-extracts audio & transcribes the compact master (no wasted STT minutes!).
+4. Generates all 4 distinct vertical 9:16 reels from the compact master.
+5. Replaces the bloated raw file in private Supabase Storage with the compact
+   shortened master and cleans up every temp file automatically.
+"""
 
 from __future__ import annotations
 
@@ -17,15 +27,28 @@ from services.caption_generator import (
     write_caption_files,
 )
 from services.multi_reel_generator import generate_all_reel_plans
-from services.silence_detector import compute_speech_segments, detect_silence_ranges_pydub
+from services.silence_detector import (
+    SilenceConfig,
+    TimeRange,
+    compute_speech_segments,
+    detect_silence_ranges_pydub,
+)
 from services.stt import get_stt_provider
 from services.video_editor import (
     extract_audio_wav,
     managed_temp_dir,
+    render_shortened_master,
     render_vertical_reel,
 )
 
 logger = logging.getLogger("voxareel.pipeline")
+
+MASTER_SILENCE_CONFIG = SilenceConfig(
+    min_silence_ms=650,
+    silence_thresh_db=-38.0,
+    pad_ms=140,
+    min_segment_sec=0.3,
+)
 
 
 async def _update_job(
@@ -58,7 +81,7 @@ async def run_pipeline_job(
     asset: dict[str, object],
     supabase: SupabaseClient,
 ) -> None:
-    """Execute the full autonomous editing pipeline inside an isolated temp dir."""
+    """Execute the storage-efficient editing pipeline inside an isolated temp dir."""
     settings = get_settings()
     stt = get_stt_provider(settings)
     work_dir = Path(settings.temp_storage_dir) / f"{session_id}-{uuid4().hex[:8]}"
@@ -70,49 +93,60 @@ async def run_pipeline_job(
                 supabase, job_id, user_id,
                 status=JobStatus.RUNNING, stage=ProcessingStage.UPLOADING, progress_percent=10,
             )
+            raw_bucket = str(asset["storage_bucket"])
+            raw_path = str(asset["storage_path"])
             raw_bytes = await supabase.download_private_object(
-                bucket=str(asset["storage_bucket"]),
-                object_path=str(asset["storage_path"]),
+                bucket=raw_bucket,
+                object_path=raw_path,
             )
-            suffix = Path(str(asset["storage_path"])).suffix or ".webm"
+            suffix = Path(raw_path).suffix or ".webm"
             input_video = tmp / f"input{suffix}"
             input_video.write_bytes(raw_bytes)
 
-            # 2. Extract 16kHz mono PCM WAV
+            # 2. Extract audio from raw video
             await _update_job(
                 supabase, job_id, user_id,
-                status=JobStatus.RUNNING, stage=ProcessingStage.EXTRACTING_AUDIO, progress_percent=22,
+                status=JobStatus.RUNNING, stage=ProcessingStage.EXTRACTING_AUDIO, progress_percent=20,
             )
-            audio_wav = tmp / "audio.wav"
-            extract_audio_wav(input_video, audio_wav)
+            raw_wav = tmp / "raw_audio.wav"
+            extract_audio_wav(input_video, raw_wav)
 
-            # 3. Transcribe speech with word-level timestamps
+            # 3. Detect long pauses & build compact shortened master ONCE
             await _update_job(
                 supabase, job_id, user_id,
-                status=JobStatus.RUNNING, stage=ProcessingStage.TRANSCRIBING, progress_percent=38,
+                status=JobStatus.RUNNING, stage=ProcessingStage.DETECTING_SILENCE, progress_percent=32,
             )
-            transcript = await stt.transcribe(audio_wav)
+            raw_duration, silent_ranges = detect_silence_ranges_pydub(raw_wav, MASTER_SILENCE_CONFIG)
+            speech_segments = compute_speech_segments(raw_duration, silent_ranges, MASTER_SILENCE_CONFIG)
 
-            # 4. Detect silence ranges
+            shortened_master = tmp / "shortened_master.mp4"
+            render_shortened_master(input_video, shortened_master, speech_segments)
+            shortened_duration = sum(seg.duration_sec for seg in speech_segments) or raw_duration
+
+            # Extract compact audio for fast, cheaper STT transcription
+            master_wav = tmp / "master_audio.wav"
+            extract_audio_wav(shortened_master, master_wav)
+
+            # 4. Transcribe the shortened master (no wasted silent audio sent to STT!)
             await _update_job(
                 supabase, job_id, user_id,
-                status=JobStatus.RUNNING, stage=ProcessingStage.DETECTING_SILENCE, progress_percent=52,
+                status=JobStatus.RUNNING, stage=ProcessingStage.TRANSCRIBING, progress_percent=48,
             )
-            duration_sec, silent_ranges = detect_silence_ranges_pydub(audio_wav)
-            speech_segments = compute_speech_segments(duration_sec, silent_ranges)
+            transcript = await stt.transcribe(master_wav)
 
-            # 5. Select highlights across all 4 reel styles
+            # 5. Select highlights across all 4 reel styles using the shortened master timeline
             await _update_job(
                 supabase, job_id, user_id,
-                status=JobStatus.RUNNING, stage=ProcessingStage.SELECTING_HIGHLIGHTS, progress_percent=64,
+                status=JobStatus.RUNNING, stage=ProcessingStage.SELECTING_HIGHLIGHTS, progress_percent=60,
             )
-            plans = generate_all_reel_plans(speech_segments, transcript.words, duration_sec)
+            master_full_segment = [TimeRange(0.0, shortened_duration)]
+            plans = generate_all_reel_plans(master_full_segment, transcript.words, shortened_duration)
 
-            # 6. Generate per-style captions & 7. Render all 4 vertical MP4s
+            # 6. Generate per-style captions & 7. Render all 4 vertical MP4s from shortened master
             rendered_items: list[tuple[object, Path]] = []
             await _update_job(
                 supabase, job_id, user_id,
-                status=JobStatus.RUNNING, stage=ProcessingStage.GENERATING_CAPTIONS, progress_percent=72,
+                status=JobStatus.RUNNING, stage=ProcessingStage.GENERATING_CAPTIONS, progress_percent=68,
             )
             for idx, plan in enumerate(plans):
                 remapped_words = remap_words_to_edited_timeline(transcript.words, plan.segments)
@@ -134,18 +168,40 @@ async def run_pipeline_job(
                     supabase, job_id, user_id,
                     status=JobStatus.RUNNING,
                     stage=ProcessingStage.RENDERING,
-                    progress_percent=75 + idx * 4,
+                    progress_percent=72 + idx * 5,
                 )
                 out_mp4 = tmp / f"{plan.style.value}.mp4"
                 render_opts = replace(plan.render_options, caption_ass_path=ass_path)
-                render_vertical_reel(input_video, out_mp4, plan.segments, render_opts)
+                render_vertical_reel(shortened_master, out_mp4, plan.segments, render_opts)
                 rendered_items.append((plan, out_mp4))
 
-            # 8. Upload rendered reels to private bucket & record rows
+            # 8. Upload compact master + 4 reels, then delete bloated raw recording!
             await _update_job(
                 supabase, job_id, user_id,
                 status=JobStatus.RUNNING, stage=ProcessingStage.UPLOADING_REELS, progress_percent=93,
             )
+            compact_path = f"{user_id}/{session_id}/shortened_master.mp4"
+            compact_bytes = shortened_master.read_bytes()
+            await supabase.upload_private_object(
+                bucket=raw_bucket,
+                object_path=compact_path,
+                content=compact_bytes,
+                content_type="video/mp4",
+            )
+            if asset.get("id"):
+                await supabase.update(
+                    "video_assets",
+                    filters={"id": f"eq.{asset['id']}", "user_id": f"eq.{user_id}"},
+                    payload={
+                        "storage_path": compact_path,
+                        "mime_type": "video/mp4",
+                        "file_size_bytes": len(compact_bytes),
+                        "duration_sec": round(shortened_duration, 2),
+                    },
+                )
+            if raw_path != compact_path:
+                await supabase.delete_private_object(raw_bucket, raw_path)
+
             for plan, mp4_path in rendered_items:
                 storage_path = f"{user_id}/{session_id}/{plan.style.value}.mp4"
                 await supabase.upload_private_object(
@@ -168,6 +224,8 @@ async def run_pipeline_job(
                         "editing_metadata": {
                             "selection_reason": plan.selection_reason,
                             "segment_count": len(plan.segments),
+                            "raw_duration_sec": round(raw_duration, 2),
+                            "shortened_duration_sec": round(shortened_duration, 2),
                             "zoom": plan.render_options.ken_burns_zoom,
                             "music_volume_db": plan.render_options.music_volume_db,
                         },

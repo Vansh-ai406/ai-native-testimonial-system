@@ -79,6 +79,79 @@ def build_extract_audio_cmd(
     ]
 
 
+def build_shortened_master_cmd(
+    input_video: Path,
+    output_mp4: Path,
+    segments: list[TimeRange],
+    *,
+    crf: int = 23,
+    preset: str = "fast",
+    ffmpeg_bin: str = "ffmpeg",
+) -> list[str]:
+    """Create a compact, silence-trimmed master MP4 before generating the 4 reels.
+
+    Removes long dead air & thinking pauses once so all 4 downstream reels render
+    faster and raw bloated footage does not need to stay in storage.
+    """
+    if not segments:
+        raise ValidationDomainError("At least one speech segment is required to shorten video.")
+
+    filters: list[str] = []
+    if len(segments) == 1:
+        seg = segments[0]
+        filters.append(
+            f"[0:v]trim=start={seg.start_sec:.3f}:end={seg.end_sec:.3f},"
+            f"setpts=PTS-STARTPTS[vout]"
+        )
+        filters.append(
+            f"[0:a]atrim=start={seg.start_sec:.3f}:end={seg.end_sec:.3f},"
+            f"asetpts=PTS-STARTPTS[aout]"
+        )
+    else:
+        concat_inputs: list[str] = []
+        for idx, seg in enumerate(segments):
+            filters.append(
+                f"[0:v]trim=start={seg.start_sec:.3f}:end={seg.end_sec:.3f},"
+                f"setpts=PTS-STARTPTS[v{idx}]"
+            )
+            filters.append(
+                f"[0:a]atrim=start={seg.start_sec:.3f}:end={seg.end_sec:.3f},"
+                f"asetpts=PTS-STARTPTS[a{idx}]"
+            )
+            concat_inputs.append(f"[v{idx}][a{idx}]")
+        filters.append(
+            f"{''.join(concat_inputs)}concat=n={len(segments)}:v=1:a=1[vout][aout]"
+        )
+
+    return [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        str(input_video),
+        "-filter_complex",
+        ";".join(filters),
+        "-map",
+        "[vout]",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "libx264",
+        "-preset",
+        preset,
+        "-crf",
+        str(crf),
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart",
+        str(output_mp4),
+    ]
+
+
 def build_render_reel_cmd(
     input_video: Path,
     output_mp4: Path,
@@ -227,6 +300,23 @@ def extract_audio_wav(input_video: Path, output_wav: Path) -> Path:
     cmd = build_extract_audio_cmd(input_video, output_wav, ffmpeg_bin=ffmpeg_bin)
     run_media_command(cmd, timeout_sec=120)
     return output_wav
+
+
+def render_shortened_master(
+    input_video: Path,
+    output_mp4: Path,
+    segments: list[TimeRange],
+) -> Path:
+    """Trim dead air and long pauses into a compact master MP4 via FFmpeg."""
+    ffmpeg_bin, _ = ensure_ffmpeg_available()
+    cmd = build_shortened_master_cmd(
+        input_video,
+        output_mp4,
+        segments,
+        ffmpeg_bin=ffmpeg_bin,
+    )
+    run_media_command(cmd, timeout_sec=240)
+    return output_mp4
 
 
 def render_vertical_reel(

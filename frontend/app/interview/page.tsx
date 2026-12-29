@@ -286,6 +286,11 @@ export default function InterviewPage() {
     setErrorMsg(null);
     setProcessingTurn(true);
     setAvatarMode("thinking");
+    // Auto-pause video recording while AI transcribes & thinks so dead air isn't stored!
+    const wasRecording = recorder.state === "recording";
+    if (wasRecording) {
+      recorder.pauseRecording();
+    }
 
     try {
       const browserText = stt.combinedTranscript;
@@ -312,6 +317,7 @@ export default function InterviewPage() {
       if (isLiveMode && auth.accessToken && liveSessionId) {
         if (!spokenText) {
           setErrorMsg("No speech was detected yet. Speak your answer clearly, then try again.");
+          if (wasRecording) recorder.resumeRecording();
           setAvatarMode("listening");
           stt.reset();
           stt.start();
@@ -320,7 +326,7 @@ export default function InterviewPage() {
         }
 
         appendTranscript("Customer", spokenText);
-        setStatusMessage("Maya is preparing the next question…");
+        setStatusMessage("Nova is preparing the next question…");
 
         const nextRes = await submitAnswerAndGetNext(
           auth.accessToken,
@@ -336,12 +342,14 @@ export default function InterviewPage() {
           setCurrentQuestion(closing);
           setInterviewEnded(true);
           appendTranscript("AI Interviewer", closing);
+          if (wasRecording) recorder.resumeRecording();
           await speakQuestionAndListen(closing, false);
         } else {
           const qObj = nextRes.question as { question_text: string; sequence_number?: number };
           setCurrentQuestion(qObj.question_text);
           setQuestionNumber((prev) => qObj.sequence_number ?? prev + 1);
           appendTranscript("AI Interviewer", qObj.question_text);
+          if (wasRecording) recorder.resumeRecording();
           await speakQuestionAndListen(qObj.question_text, true);
         }
         return;
@@ -355,8 +363,10 @@ export default function InterviewPage() {
       setCurrentQuestion(nextText);
       appendTranscript("AI Interviewer", nextText);
       stt.reset();
+      if (wasRecording) recorder.resumeRecording();
       await speakQuestionAndListen(nextText, true);
     } catch (err) {
+      if (wasRecording) recorder.resumeRecording();
       setErrorMsg(
         err instanceof Error ? err.message : "Failed to advance to the next question."
       );
@@ -663,6 +673,97 @@ export default function InterviewPage() {
             <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-3 text-xs text-amber-100">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
               <span>{recorder.virtualCamWarning}</span>
+            </div>
+          )}
+
+          {/* Sticky Top Action Bar — Done Answering, Pause, Finish ALWAYS visible without scrolling! */}
+          {(recorder.state === "recording" || recorder.state === "paused" || recorder.state === "ready") && (
+            <div className="glass-panel sticky top-3 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-blue-400/30 px-4 py-2.5 shadow-xl shadow-black/40">
+              <div className="flex items-center gap-3 text-xs">
+                {recorder.state === "recording" ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-red-400/40 bg-red-600/85 px-2.5 py-1 font-semibold text-white">
+                    <Circle className="h-2 w-2 fill-current" aria-hidden="true" />
+                    REC {formatTimer(recorder.elapsedSec)}
+                  </span>
+                ) : recorder.state === "paused" ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/85 px-2.5 py-1 font-semibold text-slate-950">
+                    {processingTurn ? "PAUSED (AI thinking)" : `PAUSED ${formatTimer(recorder.elapsedSec)}`}
+                  </span>
+                ) : (
+                  <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-1 font-medium text-emerald-200">
+                    Ready · Q{questionNumber}/{MAX_QUESTIONS}
+                  </span>
+                )}
+                <span className="hidden text-slate-300 sm:inline">
+                  {processingTurn
+                    ? statusMessage || "Thinking — recording auto-paused to save space"
+                    : recorder.state === "recording"
+                      ? `Q${questionNumber}/${MAX_QUESTIONS} · Auto-pauses while AI thinks`
+                      : "Click Start to begin recording"}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {recorder.state === "ready" && (
+                  <button
+                    type="button"
+                    onClick={handleStartRecording}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-500"
+                  >
+                    <Circle className="h-3 w-3 fill-current" aria-hidden="true" />
+                    Start Interview & Record
+                  </button>
+                )}
+
+                {!interviewEnded && (recorder.state === "recording" || (recorder.state === "paused" && processingTurn)) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSubmitSpokenAnswer()}
+                    disabled={processingTurn}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-blue-600 px-4 py-1.5 text-xs font-semibold text-white shadow-md transition hover:from-emerald-500 hover:to-blue-500 disabled:opacity-60"
+                  >
+                    {processingTurn ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    Done Answering
+                  </button>
+                )}
+
+                {recorder.state === "recording" && (
+                  <button
+                    type="button"
+                    onClick={recorder.pauseRecording}
+                    className="inline-flex items-center gap-1 rounded-xl border border-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10"
+                  >
+                    <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                    Pause
+                  </button>
+                )}
+
+                {recorder.state === "paused" && !processingTurn && (
+                  <button
+                    type="button"
+                    onClick={recorder.resumeRecording}
+                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                    Resume
+                  </button>
+                )}
+
+                {(recorder.state === "recording" || recorder.state === "paused") && (
+                  <button
+                    type="button"
+                    onClick={recorder.stopRecording}
+                    className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:from-blue-500 hover:to-violet-500"
+                  >
+                    <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                    Finish & Review
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
