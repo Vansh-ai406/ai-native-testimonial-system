@@ -12,6 +12,7 @@ Storage-efficiency design:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import replace
 from pathlib import Path
@@ -103,29 +104,33 @@ async def run_pipeline_job(
             input_video = tmp / f"input{suffix}"
             input_video.write_bytes(raw_bytes)
 
-            # 2. Extract audio from raw video
+            # 2. Extract audio from raw video (off event loop so polling stays instant!)
             await _update_job(
                 supabase, job_id, user_id,
                 status=JobStatus.RUNNING, stage=ProcessingStage.EXTRACTING_AUDIO, progress_percent=20,
             )
             raw_wav = tmp / "raw_audio.wav"
-            extract_audio_wav(input_video, raw_wav)
+            await asyncio.to_thread(extract_audio_wav, input_video, raw_wav)
 
             # 3. Detect long pauses & build compact shortened master ONCE
             await _update_job(
                 supabase, job_id, user_id,
                 status=JobStatus.RUNNING, stage=ProcessingStage.DETECTING_SILENCE, progress_percent=32,
             )
-            raw_duration, silent_ranges = detect_silence_ranges_pydub(raw_wav, MASTER_SILENCE_CONFIG)
+            raw_duration, silent_ranges = await asyncio.to_thread(
+                detect_silence_ranges_pydub, raw_wav, MASTER_SILENCE_CONFIG
+            )
             speech_segments = compute_speech_segments(raw_duration, silent_ranges, MASTER_SILENCE_CONFIG)
 
             shortened_master = tmp / "shortened_master.mp4"
-            render_shortened_master(input_video, shortened_master, speech_segments)
+            await asyncio.to_thread(
+                render_shortened_master, input_video, shortened_master, speech_segments
+            )
             shortened_duration = sum(seg.duration_sec for seg in speech_segments) or raw_duration
 
             # Extract compact audio for fast, cheaper STT transcription
             master_wav = tmp / "master_audio.wav"
-            extract_audio_wav(shortened_master, master_wav)
+            await asyncio.to_thread(extract_audio_wav, shortened_master, master_wav)
 
             # 4. Transcribe the shortened master (no wasted silent audio sent to STT!)
             await _update_job(
@@ -172,7 +177,9 @@ async def run_pipeline_job(
                 )
                 out_mp4 = tmp / f"{plan.style.value}.mp4"
                 render_opts = replace(plan.render_options, caption_ass_path=ass_path)
-                render_vertical_reel(shortened_master, out_mp4, plan.segments, render_opts)
+                await asyncio.to_thread(
+                    render_vertical_reel, shortened_master, out_mp4, plan.segments, render_opts
+                )
                 rendered_items.append((plan, out_mp4))
 
             # 8. Upload compact master + 4 reels, then delete bloated raw recording!

@@ -39,11 +39,13 @@ function ProcessingContent() {
     if (!auth.accessToken || !jobId) return;
     let active = true;
     let timer: number | undefined;
+    let consecutiveErrors = 0;
 
     const poll = async () => {
       try {
         const job = await getProcessingJob(auth.accessToken as string, jobId);
         if (!active) return;
+        consecutiveErrors = 0;
         setLiveJob(job);
         setPollError(null);
         if (job.status === "queued" || job.status === "running") {
@@ -51,7 +53,18 @@ function ProcessingContent() {
         }
       } catch (err) {
         if (!active) return;
-        setPollError(err instanceof Error ? err.message : "Failed to poll job status.");
+        consecutiveErrors += 1;
+        setPollError(
+          consecutiveErrors < 6
+            ? "Temporary connection hiccup while FFmpeg renders — retrying automatically…"
+            : err instanceof Error
+              ? err.message
+              : "Failed to poll job status."
+        );
+        // Keep polling gracefully on transient hiccups so active renders aren't abandoned!
+        if (consecutiveErrors < 10) {
+          timer = window.setTimeout(() => void poll(), Math.min(8000, 2000 * consecutiveErrors));
+        }
       }
     };
 
