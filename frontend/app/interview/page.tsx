@@ -95,6 +95,7 @@ export default function InterviewPage() {
   const auth = useAuth();
   const transcriptRef = useRef<TranscriptEntry[]>([]);
   const submittingTurnRef = useRef(false);
+  const finishingRef = useRef(false);
 
   const [step, setStep] = useState<"context" | "studio">("context");
   const [context, setContext] = useState<BusinessContext>(DEFAULT_CONTEXT);
@@ -126,18 +127,21 @@ export default function InterviewPage() {
     if (saved) setContext(saved);
   }, []);
 
-  // When recording stops, save the mixed video (AI voice + user voice + camera!) + real transcript.
+  // When recording stops, persist the real Blob into IndexedDB ONCE before navigating to /review.
   useEffect(() => {
-    if (recorder.state === "stopped" && recorder.recordedClip) {
-      stt.stop();
-      const objectUrl = setRecordedBlob(
-        recorder.recordedClip.blob,
-        recorder.recordedClip.mimeType
-      );
+    if (recorder.state !== "stopped" || !recorder.recordedClip || finishingRef.current) {
+      return;
+    }
+    finishingRef.current = true;
+    const clip = recorder.recordedClip;
+    stt.stop();
+
+    void (async () => {
+      const objectUrl = await setRecordedBlob(clip.blob, clip.mimeType);
       saveRecordingMeta({
-        mimeType: recorder.recordedClip.mimeType,
-        sizeBytes: recorder.recordedClip.sizeBytes,
-        durationSec: recorder.recordedClip.durationSec,
+        mimeType: clip.mimeType,
+        sizeBytes: clip.sizeBytes,
+        durationSec: clip.durationSec,
         recordedAt: new Date().toISOString(),
         objectUrl,
       });
@@ -146,8 +150,9 @@ export default function InterviewPage() {
         saveActiveIds({ sessionId: liveSessionId });
       }
       router.push("/review");
-    }
-  }, [liveSessionId, recorder.recordedClip, recorder.state, router, stt]);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recorder.state, recorder.recordedClip, liveSessionId]);
 
   const appendTranscript = (speaker: TranscriptEntry["speaker"], text: string) => {
     const clean = text.trim();

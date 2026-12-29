@@ -18,7 +18,7 @@ import { DemoBanner } from "@/components/DemoBanner";
 import { useAuth } from "@/hooks/useAuth";
 import { startProcessingJob, uploadInterviewVideo } from "@/lib/api";
 import { DEMO_TRANSCRIPT } from "@/lib/demo-data";
-import { clearRecordedBlob, getRecordedBlob } from "@/lib/recording-buffer";
+import { clearRecordedBlob, getRecordedBlobAsync } from "@/lib/recording-buffer";
 import {
   clearRecordingMeta,
   loadActiveIds,
@@ -43,6 +43,7 @@ export default function ReviewPage() {
   const [context, setContext] = useState<BusinessContext | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
+  const [loadingVideo, setLoadingVideo] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -51,8 +52,21 @@ export default function ReviewPage() {
     setContext(loadBusinessContext());
     setSessionId(loadActiveIds().sessionId);
     setTranscript(loadInterviewTranscript());
-    const buf = getRecordedBlob();
-    if (buf) setPreviewUrl(buf.objectUrl);
+
+    let active = true;
+    void getRecordedBlobAsync()
+      .then((buf) => {
+        if (active && buf) {
+          setPreviewUrl(buf.objectUrl);
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingVideo(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleReRecord = () => {
@@ -62,7 +76,7 @@ export default function ReviewPage() {
 
   const handleApproveAndProcess = async () => {
     setUploadError(null);
-    const buf = getRecordedBlob();
+    const buf = await getRecordedBlobAsync();
 
     if (!auth.accessToken || !sessionId || !buf) {
       setUploadError(
@@ -114,7 +128,12 @@ export default function ReviewPage() {
       <div className="grid gap-5 lg:grid-cols-12">
         <section className="glass-panel flex flex-col overflow-hidden rounded-2xl lg:col-span-7">
           <div className="relative aspect-video bg-slate-950">
-            {previewUrl ? (
+            {loadingVideo ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-slate-300">
+                <Loader2 className="h-5 w-5 animate-spin text-blue-300" aria-hidden="true" />
+                Loading your recorded video…
+              </div>
+            ) : previewUrl ? (
               <video src={previewUrl} controls playsInline className="h-full w-full object-contain" />
             ) : (
               <div className="flex h-full flex-col items-center justify-center p-6 text-center">
