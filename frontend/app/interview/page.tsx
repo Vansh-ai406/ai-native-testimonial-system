@@ -687,7 +687,7 @@ export default function InterviewPage() {
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <AiAvatar mode={avatarMode} audioLevel={recorder.aiAudioLevel} label="Maya · AI Host" />
+                  <AiAvatar mode={avatarMode} audioLevel={recorder.aiAudioLevel} label="Nova · AI Host" />
                   <button
                     type="button"
                     onClick={() => void handleToggleTavus()}
