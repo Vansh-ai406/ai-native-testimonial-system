@@ -221,7 +221,16 @@ def build_render_reel_cmd(
         filters.append(f"[{current_v}]ass='{escaped_ass}'[vsub]")
         current_v = "vsub"
 
-    # 4. Audio normalization & optional background music mix
+    # Subtle polished fade-in & fade-out on video so endings feel smooth
+    total_out_sec = sum(seg.duration_sec for seg in segments)
+    if total_out_sec >= 2.0:
+        fade_out_start = max(0.5, total_out_sec - 0.65)
+        filters.append(
+            f"[{current_v}]fade=t=in:st=0:d=0.35,fade=t=out:st={fade_out_start:.3f}:d=0.65[vfade]"
+        )
+        current_v = "vfade"
+
+    # 4. Audio normalization, optional background music mix & smooth fade-out
     current_a = "atrim"
     if opts.normalize_audio:
         filters.append(f"[{current_a}]loudnorm=I=-16:TP=-1.5:LRA=11[anorm]")
@@ -230,7 +239,14 @@ def build_render_reel_cmd(
     if has_music:
         filters.append(f"[1:a]volume={opts.music_volume_db:.1f}dB[music]")
         filters.append(
-            f"[{current_a}][music]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+            f"[{current_a}][music]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[amixed]"
+        )
+        current_a = "amixed"
+
+    if total_out_sec >= 2.0:
+        fade_out_start = max(0.5, total_out_sec - 0.75)
+        filters.append(
+            f"[{current_a}]afade=t=in:st=0:d=0.25,afade=t=out:st={fade_out_start:.3f}:d=0.75[aout]"
         )
         current_a = "aout"
 

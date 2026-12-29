@@ -92,6 +92,13 @@ def test_split_words_into_sentences_preserves_exact_words() -> None:
     assert "80%" in sentences[2].text
 
 
+def test_questions_ending_in_question_mark_are_penalized() -> None:
+    question_score = score_sentence_impact("What challenge did you face before switching?")
+    answer_score = score_sentence_impact("We saved 8 hours every week after switching.")
+    assert question_score < 0
+    assert answer_score > question_score
+
+
 class _FakeSupabase:
     def __init__(self) -> None:
         self.updated_jobs: list[dict] = []

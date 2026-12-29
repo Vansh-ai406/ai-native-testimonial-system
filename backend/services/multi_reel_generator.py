@@ -128,20 +128,32 @@ class ReelPlan:
 
 
 def score_sentence_impact(text: str) -> float:
-    """Score a spoken sentence using transparent keyword & numeric proof cues."""
-    tokens = [t.strip(".,!?;:\"'()").lower() for t in text.split()]
+    """Score a spoken sentence using transparent keyword & numeric proof cues.
+
+    Strongly favors complete customer answer statements over AI interviewer questions
+    (sentences ending with '?').
+    """
+    cleaned = text.strip()
+    tokens = [t.strip(".,!?;:\"'()").lower() for t in cleaned.split()]
     if not tokens:
         return 0.0
+    if cleaned.endswith("?"):
+        # Avoid selecting the AI interviewer's question as a standalone highlight clip.
+        return -5.0
     score = 0.0
     for token in tokens:
         if token in _RESULT_KEYWORDS:
             score += 2.0
-    if _NUMBER_RE.search(text):
+    if _NUMBER_RE.search(cleaned):
         score += 3.0
-    if "!" in text:
+    if "!" in cleaned:
         score += 0.8
-    # Favor concise, punchy sentences (6–22 words)
-    if 6 <= len(tokens) <= 22:
+    # Favor first-person customer testimonial phrasing
+    first_person = sum(1 for t in tokens if t in {"i", "my", "we", "our", "me"})
+    if first_person:
+        score += min(2.0, first_person * 0.7)
+    # Favor concise, punchy complete thoughts (6–24 words)
+    if 6 <= len(tokens) <= 24:
         score += 1.5
     elif len(tokens) < 4:
         score -= 1.0
@@ -219,24 +231,45 @@ def select_segments_for_style(
         capped = _cap_segments_chronologically(base_segments, cfg.target_max_sec)
         return capped, "Preserved original speech segments (insufficient highlight cues)."
 
+    # Prefer actual customer statements (not AI interviewer questions ending in '?')
+    answer_sentences = [s for s in sentences if not s.text.strip().endswith("?")]
+    usable = answer_sentences if answer_sentences else sentences
+
     if style == ReelStyle.HOOK:
-        best = max(sentences, key=lambda s: s.score)
-        chosen = [TimeRange(max(0.0, best.start_sec - 0.12), min(total_duration_sec, best.end_sec + 0.18))]
-        # Append a brief follow-up sentence if room remains.
+        best = max(usable, key=lambda s: s.score)
+        chosen = [TimeRange(max(0.0, best.start_sec - 0.14), min(total_duration_sec, best.end_sec + 0.25))]
+        # Append one complete follow-up answer sentence only if it fits cleanly (never mid-sentence!)
         if chosen[0].duration_sec < cfg.target_max_sec - 4.0:
-            after = [s for s in sentences if s.start_sec > best.end_sec + 0.2]
-            if after:
+            after = [s for s in usable if s.start_sec > best.end_sec + 0.2]
+            if after and chosen[0].duration_sec + after[0].duration_sec <= cfg.target_max_sec:
                 nxt = after[0]
-                if chosen[0].duration_sec + nxt.duration_sec <= cfg.target_max_sec:
-                    chosen.append(nxt.time_range)
-        return merge_ranges(chosen), "Selected highest-impact outcome statement first."
+                chosen.append(
+                    TimeRange(max(0.0, nxt.start_sec - 0.1), min(total_duration_sec, nxt.end_sec + 0.25))
+                )
+        return merge_ranges(chosen), "Selected highest-impact complete answer statement first."
 
     if style == ReelStyle.STORY:
+        # Snap strictly to complete sentence boundaries — never cut mid-answer!
+        chosen_story: list[TimeRange] = []
+        running = 0.0
+        for sent in sentences:
+            # Skip leaving a dangling AI question right at the very end of the reel!
+            if sent.text.strip().endswith("?") and running >= 15.0:
+                if running + sent.duration_sec > cfg.target_max_sec - 6.0:
+                    break
+            if running + sent.duration_sec > cfg.target_max_sec and chosen_story:
+                break
+            chosen_story.append(
+                TimeRange(max(0.0, sent.start_sec - 0.08), min(total_duration_sec, sent.end_sec + 0.2))
+            )
+            running += sent.duration_sec
+        if chosen_story:
+            return merge_ranges(chosen_story), "Chronological story ending on a complete answer."
         capped = _cap_segments_chronologically(base_segments, cfg.target_max_sec)
         return capped, "Preserved chronological storytelling arc with natural pauses."
 
     if style == ReelStyle.MONTAGE:
-        ranked = sorted(sentences, key=lambda s: s.score, reverse=True)
+        ranked = sorted(usable, key=lambda s: s.score, reverse=True)
         picked: list[ScoredSentence] = []
         total = 0.0
         for candidate in ranked:
@@ -249,13 +282,16 @@ def select_segments_for_style(
             picked.append(candidate)
             total += candidate.duration_sec
         picked.sort(key=lambda s: s.start_sec)
-        ranges = [TimeRange(max(0.0, p.start_sec - 0.08), min(total_duration_sec, p.end_sec + 0.12)) for p in picked]
-        return merge_ranges(ranges), f"Assembled {len(picked)} top-scoring highlight moments."
+        ranges = [
+            TimeRange(max(0.0, p.start_sec - 0.1), min(total_duration_sec, p.end_sec + 0.22))
+            for p in picked
+        ]
+        return merge_ranges(ranges), f"Assembled {len(picked)} complete highlight answer moments."
 
-    # TESTIMONIAL: balanced selection favoring opening context + strongest proof + closing recommendation.
-    first = sentences[0]
-    last = sentences[-1]
-    middle_ranked = sorted(sentences[1:-1], key=lambda s: s.score, reverse=True)
+    # TESTIMONIAL: clean opening answer + strongest proof answers + closing recommendation (no trailing questions!)
+    first = usable[0]
+    last = usable[-1]
+    middle_ranked = sorted(usable[1:-1], key=lambda s: s.score, reverse=True)
     chosen_sentences: list[ScoredSentence] = [first]
     running = first.duration_sec
     for mid in middle_ranked:
@@ -265,10 +301,13 @@ def select_segments_for_style(
     if last is not first and running + last.duration_sec <= cfg.target_max_sec:
         chosen_sentences.append(last)
     chosen_sentences.sort(key=lambda s: s.start_sec)
-    ranges = merge_ranges([s.time_range for s in chosen_sentences])
-    return _cap_segments_chronologically(ranges, cfg.target_max_sec), (
-        "Balanced problem, proof, and recommendation segments."
+    ranges = merge_ranges(
+        [
+            TimeRange(max(0.0, s.start_sec - 0.12), min(total_duration_sec, s.end_sec + 0.25))
+            for s in chosen_sentences
+        ]
     )
+    return ranges, "Complete problem, proof, and recommendation answer segments."
 
 
 def build_reel_plan(

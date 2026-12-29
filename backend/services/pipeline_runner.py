@@ -28,6 +28,7 @@ from services.caption_generator import (
     write_caption_files,
 )
 from services.multi_reel_generator import generate_all_reel_plans
+from services.music_generator import generate_music_bed
 from services.silence_detector import (
     SilenceConfig,
     TimeRange,
@@ -169,6 +170,10 @@ async def run_pipeline_job(
                     margin_v=plan.caption_margin_v,
                 )
 
+                # Generate royalty-free style-matched ambient background music bed
+                music_path = tmp / f"{plan.style.value}_music.mp3"
+                await asyncio.to_thread(generate_music_bed, plan.style, music_path)
+
                 await _update_job(
                     supabase, job_id, user_id,
                     status=JobStatus.RUNNING,
@@ -176,7 +181,11 @@ async def run_pipeline_job(
                     progress_percent=72 + idx * 5,
                 )
                 out_mp4 = tmp / f"{plan.style.value}.mp4"
-                render_opts = replace(plan.render_options, caption_ass_path=ass_path)
+                render_opts = replace(
+                    plan.render_options,
+                    caption_ass_path=ass_path,
+                    music_path=music_path,
+                )
                 await asyncio.to_thread(
                     render_vertical_reel, shortened_master, out_mp4, plan.segments, render_opts
                 )
