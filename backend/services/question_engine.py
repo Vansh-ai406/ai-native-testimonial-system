@@ -71,6 +71,18 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
+def _extract_json_object(raw_text: str) -> str:
+    """Extract the first balanced top-level JSON object from model output."""
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`").removeprefix("json").strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        return cleaned[start : end + 1]
+    return cleaned
+
+
 class GeminiQuestionEngine:
     """Generates dynamic, non-repetitive interview questions using Gemini Flash."""
 
@@ -120,7 +132,7 @@ class GeminiQuestionEngine:
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {
                 "temperature": 0.65,
-                "maxOutputTokens": 1024,
+                "maxOutputTokens": 1536,
                 "responseMimeType": "application/json",
                 "responseSchema": _RESPONSE_SCHEMA,
             },
@@ -128,7 +140,6 @@ class GeminiQuestionEngine:
 
         last_status: int | None = None
         last_error: AppError | None = None
-        response: httpx.Response | None = None
 
         async with httpx.AsyncClient(timeout=20.0) as client:
             for model in models_to_try:
@@ -153,10 +164,6 @@ class GeminiQuestionEngine:
                         status_code=502,
                         error_code="ai_provider_unreachable",
                     ) from exc
-
-                if resp.status_code == 200:
-                    response = resp
-                    break
 
                 if resp.status_code == 429:
                     last_status = 429
@@ -184,49 +191,54 @@ class GeminiQuestionEngine:
                     )
                     continue
 
-                last_status = resp.status_code
-                break
+                if resp.status_code != 200:
+                    last_status = resp.status_code
+                    break
 
-        if response is None:
-            if last_error is not None and last_status is None:
-                raise last_error
-            if last_status == 429 and last_error is not None:
-                raise last_error
-            detail = f" (HTTP {last_status})" if last_status else ""
-            raise AppError(
-                message=(
-                    f"Gemini API temporarily unavailable{detail}. "
-                    "Please click Start Live AI Interview again in a few seconds."
-                ),
-                status_code=502,
-                error_code="ai_provider_error",
-            )
+                # Parse & validate structured JSON; retry next model if empty/malformed.
+                data = resp.json()
+                raw_text = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                ).strip()
+                if not raw_text:
+                    logger.warning("Gemini model %s returned empty text; trying fallback.", model)
+                    last_error = AppError(
+                        message="Gemini returned an empty response.",
+                        status_code=502,
+                        error_code="ai_empty_response",
+                    )
+                    continue
 
-        data = response.json()
-        raw_text = (
-            data.get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [{}])[0]
-            .get("text", "")
-        ).strip()
-        if raw_text.startswith("```"):
-            raw_text = raw_text.strip("`").removeprefix("json").strip()
-        if not raw_text:
-            raise AppError(
-                message="Gemini returned an empty response.",
-                status_code=502,
-                error_code="ai_empty_response",
-            )
+                try:
+                    extracted = _extract_json_object(raw_text)
+                    parsed = json.loads(extracted)
+                    return GeneratedQuestion.model_validate(parsed)
+                except (json.JSONDecodeError, ValidationError):
+                    logger.warning(
+                        "Gemini model %s returned malformed JSON; trying fallback.",
+                        model,
+                    )
+                    last_error = AppError(
+                        message="Gemini returned malformed structured JSON.",
+                        status_code=502,
+                        error_code="ai_malformed_response",
+                    )
+                    continue
 
-        try:
-            parsed = json.loads(raw_text)
-            return GeneratedQuestion.model_validate(parsed)
-        except (json.JSONDecodeError, ValidationError) as exc:
-            raise AppError(
-                message="Gemini returned malformed structured JSON.",
-                status_code=502,
-                error_code="ai_malformed_response",
-            ) from exc
+        if last_error is not None and (last_status is None or last_status == 429):
+            raise last_error
+        detail = f" (HTTP {last_status})" if last_status else ""
+        raise AppError(
+            message=(
+                f"Gemini API temporarily unavailable{detail}. "
+                "Please click Done Answering again in a few seconds."
+            ),
+            status_code=502,
+            error_code="ai_provider_error",
+        )
 
     async def generate_opening_question(self, business_context: dict[str, Any]) -> GeneratedQuestion:
         """Generate a warm, context-aware opening question."""

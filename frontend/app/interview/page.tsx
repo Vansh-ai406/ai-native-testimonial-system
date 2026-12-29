@@ -699,7 +699,9 @@ export default function InterviewPage() {
                     ? statusMessage || "Thinking — recording auto-paused to save space"
                     : recorder.state === "recording"
                       ? `Q${questionNumber}/${MAX_QUESTIONS} · Auto-pauses while AI thinks`
-                      : "Click Start to begin recording"}
+                      : recorder.state === "paused"
+                        ? "Recording paused — click Resume or Finish & Review"
+                        : "Click Start to begin recording"}
                 </span>
               </div>
 
